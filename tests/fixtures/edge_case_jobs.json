@@ -1,0 +1,134 @@
+{
+  "employer": {
+    "company_slug": "acme",
+    "name": "Acme <Analytics> & Co",
+    "platform": "workday",
+    "host_allowlist": [
+      "jobs.acme.example"
+    ],
+    "verified_careers_url": "https://jobs.acme.example/Careers",
+    "date_field_type": "posted_date"
+  },
+  "jobs": {
+    "fresh_india": {
+      "requisition_id": "R-100",
+      "title": "Business Analyst",
+      "apply_url": "HTTPS://Jobs.Acme.Example/Careers/Job/Chennai/BA_R-100?utm_source=x&gh_src=abc&id=7#frag",
+      "location_text": "Chennai, India",
+      "country": "India",
+      "posted_date_raw": "2026-12-05",
+      "description": "Analyse requirements.",
+      "status": "open"
+    },
+    "missing_date": {
+      "requisition_id": "R-101",
+      "title": "Data Analyst",
+      "apply_url": "https://jobs.acme.example/Careers/job/R-101",
+      "location_text": "Bengaluru",
+      "country": "India",
+      "posted_date_raw": null,
+      "description": "x",
+      "status": "open"
+    },
+    "future_date": {
+      "requisition_id": "R-102",
+      "title": "BI Analyst",
+      "apply_url": "https://jobs.acme.example/Careers/job/R-102",
+      "location_text": "Kochi",
+      "country": "India",
+      "posted_date_raw": "2027-03-01",
+      "description": "x",
+      "status": "open"
+    },
+    "invalid_date": {
+      "requisition_id": "R-103",
+      "title": "Reporting Analyst",
+      "apply_url": "https://jobs.acme.example/Careers/job/R-103",
+      "location_text": "Chennai",
+      "country": "India",
+      "posted_date_raw": "Posted 3 Days Ago",
+      "description": "x",
+      "status": "open"
+    },
+    "stale": {
+      "requisition_id": "R-104",
+      "title": "Process Analyst",
+      "apply_url": "https://jobs.acme.example/Careers/job/R-104",
+      "location_text": "Chennai",
+      "country": "India",
+      "posted_date_raw": "2026-10-01",
+      "description": "x",
+      "status": "open"
+    },
+    "us_workauth_india": {
+      "requisition_id": "R-105",
+      "title": "Operations Analyst",
+      "apply_url": "https://jobs.acme.example/Careers/job/R-105",
+      "location_text": "Bengaluru, India",
+      "country": "India",
+      "posted_date_raw": "2026-12-06",
+      "description": "Candidates must be authorized to work in the United States. No sponsorship.",
+      "status": "open"
+    },
+    "non_india": {
+      "requisition_id": "R-106",
+      "title": "Business Analyst",
+      "apply_url": "https://jobs.acme.example/Careers/job/R-106",
+      "location_text": "New York",
+      "country": "United States of America",
+      "posted_date_raw": "2026-12-06",
+      "description": "x",
+      "status": "open"
+    },
+    "irrelevant_role": {
+      "requisition_id": "R-107",
+      "title": "Senior Java Engineer",
+      "apply_url": "https://jobs.acme.example/Careers/job/R-107",
+      "location_text": "Chennai",
+      "country": "India",
+      "posted_date_raw": "2026-12-06",
+      "description": "x",
+      "status": "open"
+    },
+    "ambiguous_city": {
+      "requisition_id": "R-108",
+      "title": "Functional Analyst",
+      "apply_url": "https://jobs.acme.example/Careers/job/R-108",
+      "location_text": "Hyderabad",
+      "country": null,
+      "posted_date_raw": "2026-12-06",
+      "description": "x",
+      "status": "open"
+    },
+    "no_req_id": {
+      "requisition_id": null,
+      "title": "Product Ops Analyst",
+      "apply_url": "https://Jobs.Acme.Example/Careers/Job/AbC_Path?utm_medium=z",
+      "location_text": "Mysuru",
+      "country": "India",
+      "posted_date_raw": "2026-12-06",
+      "description": "x",
+      "status": "open"
+    },
+    "north_india": {
+      "requisition_id": "R-109",
+      "title": "Data Analyst",
+      "apply_url": "https://jobs.acme.example/Careers/job/R-109",
+      "location_text": "Gurugram",
+      "country": "India",
+      "posted_date_raw": "2026-12-06",
+      "description": "x",
+      "status": "open"
+    },
+    "india_remote": {
+      "requisition_id": "R-110",
+      "title": "Business Analyst",
+      "apply_url": "https://jobs.acme.example/Careers/job/R-110",
+      "location_text": "Remote - India",
+      "country": "India",
+      "posted_date_raw": "2026-12-06",
+      "description": "x",
+      "status": "open"
+    }
+  }
+}

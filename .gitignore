@@ -1,0 +1,29 @@
+# --- PRIVACY BOUNDARY: never commit private inputs / secrets / PII ---
+*.pdf
+*.docx
+*.xlsx
+*.xls
+*.db
+*.sqlite
+*.sqlite3
+*_packet.json
+.env
+.env.*
+*.env
+candidate_profile.json
+secrets*.json
+*.pem
+*.key
+
+# --- runtime / local ---
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+state_local/
+/state/
+shortlisted_prep/
+*.corrupt.*
+*.bak
+*.log

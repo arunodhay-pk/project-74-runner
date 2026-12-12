@@ -1,0 +1,146 @@
+{
+  "schema_version": "1.0",
+  "verified_on": "2026-12-08",
+  "source_note": "Selected from the private employer workbook (not included in repo). No workbook employer exposes a public Greenhouse/Lever board (checked 33 populated career URLs); pipeline validation uses Workday (x3) + Oracle Recruiting Cloud (x1) public candidate-experience endpoints.",
+  "employers": [
+    {
+      "company_slug": "genpact",
+      "name": "Genpact",
+      "platform": "workday",
+      "host_allowlist": [
+        "genpact.wd108.myworkdayjobs.com"
+      ],
+      "verified_careers_url": "https://genpact.wd108.myworkdayjobs.com/External_Careers",
+      "tenant": "genpact",
+      "site": "External_Careers",
+      "date_field_type": "posted_date",
+      "date_field_source": "jobPostingInfo.startDate (job detail)",
+      "applied_facets": {},
+      "search_text": "analyst",
+      "page_size": 20,
+      "max_pages": 5,
+      "max_detail_fetches": 150,
+      "search_terms": [
+        "business analyst",
+        "bi analyst",
+        "data analyst",
+        "reporting analyst",
+        "operations analyst",
+        "process analyst",
+        "functional analyst",
+        "product ops analyst"
+      ],
+      "location_facet": {
+        "param": "locations",
+        "name_contains_any": [
+          "bengaluru",
+          "bangalore",
+          "hyderabad",
+          "secunderabad",
+          "chennai",
+          "kochi",
+          "cochin",
+          "thiruvananthapuram",
+          "trivandrum",
+          "coimbatore",
+          "mysuru",
+          "mysore",
+          "mangaluru",
+          "mangalore",
+          "visakhapatnam",
+          "vizag"
+        ],
+        "name_must_contain": "india"
+      },
+      "india_prefiltered": true
+    },
+    {
+      "company_slug": "accenture",
+      "name": "Accenture",
+      "platform": "workday",
+      "host_allowlist": [
+        "accenture.wd103.myworkdayjobs.com"
+      ],
+      "verified_careers_url": "https://accenture.wd103.myworkdayjobs.com/AccentureCareers",
+      "tenant": "accenture",
+      "site": "AccentureCareers",
+      "date_field_type": "posted_date",
+      "date_field_source": "jobPostingInfo.startDate (job detail)",
+      "applied_facets": {
+        "locationCountry": [
+          "c4f78be1a8f14da0ab49ce1162348a5e"
+        ]
+      },
+      "search_text": "analyst",
+      "page_size": 20,
+      "max_pages": 5,
+      "max_detail_fetches": 150,
+      "search_terms": [
+        "business analyst",
+        "bi analyst",
+        "data analyst",
+        "reporting analyst",
+        "operations analyst",
+        "process analyst",
+        "functional analyst",
+        "product ops analyst"
+      ],
+      "india_prefiltered": true
+    },
+    {
+      "company_slug": "fractal",
+      "name": "Fractal Analytics",
+      "platform": "workday",
+      "host_allowlist": [
+        "fractal.wd1.myworkdayjobs.com"
+      ],
+      "verified_careers_url": "https://fractal.wd1.myworkdayjobs.com/Careers",
+      "tenant": "fractal",
+      "site": "Careers",
+      "date_field_type": "posted_date",
+      "date_field_source": "jobPostingInfo.startDate (job detail)",
+      "applied_facets": {},
+      "search_text": "analyst",
+      "page_size": 20,
+      "max_pages": 3,
+      "max_detail_fetches": 60,
+      "search_terms": [
+        "business analyst",
+        "bi analyst",
+        "data analyst",
+        "reporting analyst",
+        "operations analyst",
+        "process analyst",
+        "functional analyst",
+        "product ops analyst"
+      ]
+    },
+    {
+      "company_slug": "jpmorganchase",
+      "name": "JPMorgan Chase",
+      "platform": "oracle_rc",
+      "host_allowlist": [
+        "jpmc.fa.oraclecloud.com"
+      ],
+      "verified_careers_url": "https://jpmc.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1001/requisitions",
+      "site": "CX_1001",
+      "date_field_type": "posted_date",
+      "date_field_source": "requisitionList[].PostedDate",
+      "search_text": "analyst",
+      "page_size": 25,
+      "max_pages": 5,
+      "search_terms": [
+        "business analyst",
+        "bi analyst",
+        "data analyst",
+        "reporting analyst",
+        "operations analyst",
+        "process analyst",
+        "functional analyst",
+        "product ops analyst"
+      ],
+      "location_id": "300000000289360"
+    }
+  ],
+  "scan_strategy_note": "Narrowed at API level (country/office facet, Oracle locationId), per-role search terms, early stop when a page has no relevant titles. Accenture's Workday search is fuzzy with a 2000-result display cap and no narrower facet, so it relies on relevance ordering + early stop."
+}
