@@ -214,6 +214,53 @@ def classify_score_tier(score):
     return "excluded_below_65", "below_threshold", False
 
 
+_SENIOR_EXEC_TITLE_RE = re.compile(
+    r"(?i)\b(?:vp|vice\s+president|director|principal|head|chief|staff|architect|senior\s+manager|avp|svp|evp)\b"
+)
+_TYPO_CANDIDATES = frozenset({13, 14, 15, 24, 25, 35, 36, 45})
+_SALARY_RE = re.compile(
+    r"(?i)(?:(?:₹|rs\.?|inr)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:-|–|to)\s*(?:₹|rs\.?|inr)?\s*\d[\d,]*(?:\.\d+)?)?\s*(?:lpa|lakhs?|lacs?|per\s+annum|p\.a\.|/yr|/year|k|/month)?|"
+    r"\b\d+(?:\.\d+)?\s*(?:-|–|to)\s*\d+(?:\.\d+)?\s*(?:lpa|lakhs?\s*p\.a\.|lakhs?\s*per\s+annum)\b)"
+)
+_EXP_TEXT_RE = re.compile(
+    r"(?i)\b(?:minimum\s+|min\.?\s+|at\s+least\s+)?\d+(?:\.\d+)?(?:\s*(?:-|–|—|to)\s*\d+(?:\.\d+)?|\s*\+)?\s*(?:year|yr)\(?s?\)?"
+)
+
+
+def detect_experience_typo(title, min_exp_years):
+    """Detect likely missing-hyphen two-digit experience typos (e.g. 25 -> 2-5, 15 -> 1-5)
+    on non-executive titles so they are NOT auto-rejected and instead badged for review.
+    """
+    if min_exp_years is None:
+        return False, None
+    if _SENIOR_EXEC_TITLE_RE.search(norm_text(title)):
+        return False, None
+    try:
+        n = int(min_exp_years)
+    except (TypeError, ValueError):
+        return False, None
+    if float(n) != float(min_exp_years) or n not in _TYPO_CANDIDATES:
+        return False, None
+    x, y = n // 10, n % 10
+    if x < y <= 6:
+        return True, f"Listed '{n} yrs' — possible typo for {x}–{y} yrs"
+    return False, None
+
+
+def extract_experience_text(title, description):
+    blob = f"{norm_text(title)} {norm_text(description)}"
+    m = _EXP_TEXT_RE.search(blob)
+    return m.group(0).strip()[:60] if m else None
+
+
+def extract_salary_text(raw_salary, description):
+    """Return exact disclosed salary string from feed or JD; None if undisclosed (never invent)."""
+    if raw_salary and norm_text(raw_salary):
+        return norm_text(raw_salary)[:80]
+    m = _SALARY_RE.search(norm_text(description))
+    return m.group(0).strip()[:80] if m else None
+
+
 def extract_min_experience_years(title, description):
     """Deterministically extract minimum required years of experience from title/JD, or None."""
     blob = f"{norm_text(title)} {norm_text(description)}"
@@ -258,6 +305,10 @@ def normalize_job(raw, emp, rules, now):
         "jd_sha256": sha256_hex(desc),
         "description": desc,
         "min_experience_years": extract_min_experience_years(raw.get("title"), desc),
+        "salary_text": extract_salary_text(raw.get("salary_text"), desc),
+        "experience_text": norm_text(raw.get("experience_text")) or extract_experience_text(raw.get("title"), desc),
+        "experience_typo_suspect": 0,
+        "experience_typo_note": None,
         "detail_verified": bool(raw.get("detail_verified")),
     }
     rec["fingerprint"] = compute_fingerprint(rec)
@@ -290,11 +341,16 @@ def classify(rec, rules, now, max_min_experience_years=None):
         max_min_experience_years = rules.get("max_acceptable_min_experience_years")
     min_exp = rec.get("min_experience_years")
     if max_min_experience_years is not None and min_exp is not None and min_exp > float(max_min_experience_years):
-        rec.update(
-            classification=CLS_EXCL_SENIORITY,
-            reasons=[f"minimum experience {min_exp:g} yrs exceeds cap {float(max_min_experience_years):g} yrs"],
-        )
-        return rec
+        is_typo, typo_note = detect_experience_typo(rec.get("title"), min_exp)
+        if is_typo:
+            rec["experience_typo_suspect"] = 1
+            rec["experience_typo_note"] = typo_note
+        else:
+            rec.update(
+                classification=CLS_EXCL_SENIORITY,
+                reasons=[f"minimum experience {min_exp:g} yrs exceeds cap {float(max_min_experience_years):g} yrs"],
+            )
+            return rec
     review = False
     if loc == "unknown":
         review = True

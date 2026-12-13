@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timezone
 
 from connectors import get_collector as get_ats_collector
@@ -46,6 +47,27 @@ class RedactFilter(logging.Filter):
 def load_json(path):
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+_PII_PROFILE_KEYS = frozenset({"email", "phone", "mobile", "linkedin", "address", "full_name", "name"})
+
+
+def load_runtime_candidate_profile(state_dir=None, fallback_path=None):
+    """Load non-PII candidate profile from `state_dir/candidate_profile.json` (private state repo)
+    first if present and valid JSON, falling back to `CANDIDATE_PROFILE_JSON` env var / local file.
+    Never logs profile contents.
+    """
+    if state_dir:
+        state_prof = os.path.join(state_dir, "candidate_profile.json")
+        if os.path.exists(state_prof):
+            try:
+                with open(state_prof, encoding="utf-8") as f:
+                    data = json.load(f)
+                if isinstance(data, dict) and (data.get("skills") or data.get("core_skills") or data.get("experience")):
+                    return {k: v for k, v in data.items() if k.lower() not in _PII_PROFILE_KEYS}
+            except (OSError, ValueError):
+                pass
+    return sc.load_candidate_profile(fallback_path)
 
 
 def load_dotenv(path):
@@ -169,7 +191,9 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
         scorer=None, candidate_profile=None, max_min_experience_years=None, batch=None,
         enable_broad_market=False, enable_fallback=False, broad_fetcher=None, fallback_fetcher=None,
         enable_serpapi=False, force_serpapi=False, serpapi_fetcher=None,
-        enable_company_intel=False, enable_url_liveness=False):
+        enable_company_intel=False, enable_url_liveness=False, enable_usage_logging=False):
+    run_started_mono = time.monotonic()
+    gemini_calls_run = 0
     collectors = collectors or COLLECTORS
     custom_verify = verify
     use_db = db_path is not None
@@ -331,6 +355,10 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
             "apply_url": rec.get("canonical_apply_url"),
             "source_channel": src_channel,
             "jd_completeness": jd_comp,
+            "salary_text": rec.get("salary_text"),
+            "experience_text": rec.get("experience_text"),
+            "experience_typo_suspect": rec.get("experience_typo_suspect", 0),
+            "experience_typo_note": rec.get("experience_typo_note"),
         }
         existing = state["jobs"].get(rec["canonical_key"])
         if existing:
@@ -370,6 +398,7 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
                 }
             else:
                 fn = scorer.score_job if hasattr(scorer, "score_job") else scorer
+                gemini_calls_run += 1
                 score_outcome = fn(rec, candidate_profile)
                 if score_outcome.get("status") == "scored":
                     summary["scored"] += 1
@@ -381,6 +410,12 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
                 rec["rationale"] = score_outcome.get("rationale") or ""
                 if score_outcome.get("role_one_liner"):
                     rec["role_one_liner"] = score_outcome["role_one_liner"]
+                if score_outcome.get("salary_text") and not rec.get("salary_text"):
+                    rec["salary_text"] = score_outcome["salary_text"]
+                    metadata_by_key[rec["canonical_key"]]["salary_text"] = score_outcome["salary_text"]
+                if score_outcome.get("experience_text") and not rec.get("experience_text"):
+                    rec["experience_text"] = score_outcome["experience_text"]
+                    metadata_by_key[rec["canonical_key"]]["experience_text"] = score_outcome["experience_text"]
                 # Enrich company_profiles ONLY for jobs scoring >= 65 (cached 90 days)
                 if use_db and score_outcome["score"] >= 65:
                     ckey = ci.normalize_company_key(rec["company_slug"])
@@ -400,6 +435,13 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
             action = sm.upsert_record(state, rec, now)
             e = state["jobs"][rec["canonical_key"]]
         e["source_channel"] = src_channel
+        if rec.get("salary_text"):
+            e["salary_text"] = rec["salary_text"]
+        if rec.get("experience_text"):
+            e["experience_text"] = rec["experience_text"]
+        if rec.get("experience_typo_suspect"):
+            e["experience_typo_suspect"] = 1
+            e["experience_typo_note"] = rec.get("experience_typo_note")
 
         if score_outcome is not None:
             if score_outcome.get("status") == "pending_score":
@@ -466,6 +508,20 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
             dbm.record_scan_health(db_path, run_id or sm.iso(now), health, sm.iso(now))
             for fb_slug in fallback_covered_slugs:
                 dbm.update_employer_coverage(db_path, fb_slug, "FALLBACK_COVERED", checked_at=sm.iso(now), success_at=sm.iso(now))
+            if enable_usage_logging:
+                serp_calls = ((summary.get("serpapi") or {}).get("accounting") or {}).get("total_http_requests", 0)
+                serp_acct = ch_serpapi.fetch_serpapi_account_usage()
+                elapsed_min = max(0.05, (time.monotonic() - run_started_mono) / 60.0)
+                dbm.record_usage_log(db_path, {
+                    "recorded_at": sm.iso(now),
+                    "workflow_name": os.environ.get("GITHUB_WORKFLOW") or "pilot-discovery",
+                    "github_minutes": round(elapsed_min, 2),
+                    "serpapi_calls_run": int(serp_calls),
+                    "serpapi_month_used": serp_acct["month_used"] if serp_acct else None,
+                    "serpapi_month_limit": serp_acct["month_limit"] if serp_acct else 250,
+                    "gemini_calls_run": gemini_calls_run,
+                    "jobs_scored": summary["scored"],
+                })
             if sql_path:
                 dbm.export_db_to_sql(db_path, sql_path)
             if md_path:
@@ -558,7 +614,7 @@ def main(argv=None):
 
     now = datetime.now(timezone.utc)
     run_id = os.environ.get("GITHUB_RUN_ID") or sm.iso(now)
-    profile = sc.load_candidate_profile(os.path.join(ROOT, "candidate_profile.json"))
+    profile = load_runtime_candidate_profile(args.state_dir, os.path.join(ROOT, "candidate_profile.json"))
     gemini_scorer = sc.GeminiScorer() if (profile is not None or os.environ.get("GEMINI_API_KEY")) else None
     ckpt = (lambda phase: git_checkpoint(args.state_dir, f"state checkpoint {phase}", db_path=db_path)) if use_git else (lambda phase: None)
     en_broad = args.enable_broad_market or os.environ.get("ENABLE_BROAD_MARKET") == "1"
@@ -575,7 +631,7 @@ def main(argv=None):
         scorer=gemini_scorer, candidate_profile=profile, batch=args.batch,
         enable_broad_market=en_broad, enable_fallback=en_fb,
         enable_serpapi=en_serp, force_serpapi=force_serp,
-        enable_company_intel=True, enable_url_liveness=True)
+        enable_company_intel=True, enable_url_liveness=True, enable_usage_logging=True)
     print(json.dumps(summary))
     return 1 if summary["alerts_aborted"] else 0
 

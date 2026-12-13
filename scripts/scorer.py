@@ -77,7 +77,10 @@ def build_prompt(job, profile):
         "   - Data & reporting tools (25%): SQL/MySQL, Power Query, Excel macros, QlikView, automated reporting.\n"
         "4. Return STRICT JSON ONLY with keys: "
         '{"score": <number 0-100>, "matched_skills": [<strings>], "skill_gaps": [<strings>], '
-        '"rationale": "<1-2 sentences>", "role_one_liner": "<1 concise sentence <=160 chars summarizing what this role does from the JD>"}.\n\n'
+        '"rationale": "<1-2 sentences>", '
+        '"role_one_liner": "<1 concise sentence <=160 chars summarizing what this role does from the JD>", '
+        '"salary_text": "<exact salary/CTC string if disclosed in JD, else null>", '
+        '"experience_text": "<concise required experience string from JD e.g. 2-5 years, else null>"}.\n\n'
         f"CANDIDATE PROFILE:\n{profile_summary}\n\n"
         f"JOB TITLE: {job.get('title', '')}\n"
         f"COMPANY: {job.get('company_name') or job.get('company_slug', '')}\n"
@@ -98,8 +101,13 @@ def _extract_json_obj(text):
     gaps = [str(x).strip() for x in (data.get("skill_gaps") or []) if str(x).strip()][:10]
     rationale = str(data.get("rationale") or "").strip()[:400]
     one_liner = re.sub(r"\s+", " ", str(data.get("role_one_liner") or "")).strip()[:160]
+    sal_raw = data.get("salary_text")
+    sal_txt = re.sub(r"\s+", " ", str(sal_raw)).strip()[:80] if sal_raw and str(sal_raw).strip().lower() not in ("null", "none", "not mentioned", "n/a") else None
+    exp_raw = data.get("experience_text")
+    exp_txt = re.sub(r"\s+", " ", str(exp_raw)).strip()[:60] if exp_raw and str(exp_raw).strip().lower() not in ("null", "none", "n/a") else None
     return {"status": "scored", "score": round(score, 1), "matched_skills": matched,
-            "skill_gaps": gaps, "rationale": rationale, "role_one_liner": one_liner or None}
+            "skill_gaps": gaps, "rationale": rationale, "role_one_liner": one_liner or None,
+            "salary_text": sal_txt, "experience_text": exp_txt}
 
 
 class GeminiScorer:

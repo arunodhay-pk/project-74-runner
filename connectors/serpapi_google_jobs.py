@@ -303,6 +303,7 @@ def run_serpapi_google_jobs(
             "country": "India",
             "posted_date_raw": posted_iso,
             "description": desc,
+            "salary_text": (ext.get("salary") or "").strip() or None,
             "jd_completeness": jd_comp,
             "status": "open",
             "detail_verified": True,
@@ -328,3 +329,27 @@ def run_serpapi_google_jobs(
             "ambiguous_manual_review": ambiguous_cnt,
         },
     }
+
+
+def fetch_serpapi_account_usage(api_key=None, session=None, timeout=10):
+    """Query SerpApi's free Account API (0 search credits) for exact monthly quota usage.
+
+    Never logs or exposes `api_key`. Returns `{"month_used": int|None, "month_limit": int}` or None.
+    """
+    key = (api_key if api_key is not None else os.environ.get("SERPAPI_API_KEY", "")).strip()
+    if not key:
+        return None
+    sess = session or requests.Session()
+    try:
+        r = sess.get("https://serpapi.com/account.json", params={"api_key": key}, timeout=timeout)
+        if r.status_code != 200:
+            return None
+        data = r.json() or {}
+        used = data.get("this_month_usage")
+        limit = data.get("searches_per_month") or 250
+        return {
+            "month_used": int(used) if used is not None else None,
+            "month_limit": int(limit),
+        }
+    except (requests.RequestException, ValueError, TypeError):
+        return None

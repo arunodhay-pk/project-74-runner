@@ -91,6 +91,27 @@ def _extract_year_from_text(text):
     return m.group(1) if m else None
 
 
+def _infer_industry_heuristic(company_name, wiki_extract=""):
+    blob = f"{company_name or ''} {wiki_extract or ''}".lower()
+    if any(k in blob for k in _STAFFING_HINTS):
+        return "Staffing"
+    if any(k in blob for k in ("bank", "banking", "financial services", "jpmorgan", "citi", "natwest")):
+        return "Banking"
+    if any(k in blob for k in ("fintech", "payments", "paytm", "stripe", "groww")):
+        return "FinTech"
+    if any(k in blob for k in ("pharma", "pharmaceutical", "healthcare", "hospital", "biotech", "novo nordisk", "amgen", "bayer")):
+        return "Healthcare"
+    if any(k in blob for k in ("telecom", "communications", "orange business")):
+        return "Telecom"
+    if any(k in blob for k in ("automotive", "automobile", "motors", "aerospace", "boeing")):
+        return "Automotive & Aero"
+    if any(k in blob for k in ("saas", "cloud software")):
+        return "SaaS"
+    if any(k in blob for k in ("information technology", "it services", "technology company", "software", "consulting", "genpact", "hcl", "wipro", "accenture", "tcs")):
+        return "IT Services"
+    return "Unknown"
+
+
 def _heuristic_fallback_profile(company_key, company_name, wiki_data, now_iso):
     low = (company_name or "").lower()
     if any(h in low for h in _STAFFING_HINTS):
@@ -100,11 +121,13 @@ def _heuristic_fallback_profile(company_key, company_name, wiki_data, now_iso):
     else:
         ctype = "Unknown"
     est = _extract_year_from_text(wiki_data["extract"]) if wiki_data else "Unknown"
+    ind = _infer_industry_heuristic(company_name, wiki_data["extract"] if wiki_data else "")
     summary = (wiki_data["extract"].split(". ")[0].strip() + ".")[:240] if wiki_data else "Limited public profile; verify directly on LinkedIn or AmbitionBox."
     return {
         "company_key": company_key,
         "company_name": company_name,
         "company_type": ctype,
+        "industry": ind,
         "established_year": est or "Unknown",
         "employee_count": "Unknown",
         "review_rating": "Unverified",
@@ -124,6 +147,7 @@ def _build_intel_prompt(company_name, wiki_extract):
         "Return STRICT JSON ONLY with these exact keys:\n"
         "{\n"
         '  "company_type": one of ["MNC", "GCC", "Startup", "Indian Enterprise", "Staffing / Consultancy", "Unknown"],\n'
+        '  "industry": "1-3 word industry e.g. IT Services, FinTech, Banking, SaaS, Healthcare, Staffing, or Unknown",\n'
         '  "established_year": "YYYY" or "Unknown",\n'
         '  "employee_count": concise size e.g. "~220,000" (prefer Wikipedia; "Unknown" if obscure),\n'
         '  "review_rating": "~3.8/5 (est.)" ONLY for well-known employers; strictly "Unverified" for small/obscure firms,\n'
@@ -169,6 +193,7 @@ def enrich_company_profile(company_key, company_name, *, api_key=None, session=N
             ctype = str(data.get("company_type") or "Unknown").strip()
             if ctype not in ALLOWED_COMPANY_TYPES:
                 ctype = "Unknown"
+            ind = str(data.get("industry") or "").strip()[:40] or _infer_industry_heuristic(name, wiki["extract"] if wiki else "")
             est = str(data.get("established_year") or "Unknown").strip()[:20]
             emp_cnt = str(data.get("employee_count") or "Unknown").strip()[:40]
             rating = str(data.get("review_rating") or "Unverified").strip()[:40]
@@ -183,6 +208,7 @@ def enrich_company_profile(company_key, company_name, *, api_key=None, session=N
                 "company_key": key,
                 "company_name": name,
                 "company_type": ctype,
+                "industry": ind,
                 "established_year": est,
                 "employee_count": emp_cnt,
                 "review_rating": rating,

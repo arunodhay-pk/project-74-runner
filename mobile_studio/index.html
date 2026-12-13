@@ -16,11 +16,34 @@
       --muted: #94a3b8;
       --accent: #38bdf8;
       --accent-dark: #0284c7;
+      --co-accent: #fbbf24;
       --green: #22c55e;
       --amber: #f59e0b;
       --red: #ef4444;
       --radius: 12px;
     }
+    [data-theme="light"] {
+      --bg: #f8fafc;
+      --surface: #ffffff;
+      --surface-2: #f1f5f9;
+      --border: #cbd5e1;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+      --accent-dark: #0369a1;
+      --co-accent: #0f766e;
+      --green: #16a34a;
+      --amber: #d97706;
+      --red: #dc2626;
+    }
+    [data-theme="light"] header { background: rgba(248, 250, 252, 0.94); }
+    [data-theme="light"] button:hover, [data-theme="light"] .btn:hover, [data-theme="light"] select:hover { background: #e2e8f0; border-color: #94a3b8; }
+    .co-title { color: var(--co-accent); font-weight: 800; letter-spacing: 0.03em; text-transform: uppercase; font-size: 0.84rem; }
+    .badge-typo { background: rgba(245, 158, 11, 0.2); color: var(--amber); border: 1px solid rgba(245, 158, 11, 0.5); }
+    .prog-track { width: 100%; height: 10px; background: var(--surface-2); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); margin-top: 6px; }
+    .prog-fill { height: 100%; background: var(--accent); border-radius: 999px; transition: width 0.25s; }
+    .tag-chip { display: inline-flex; align-items: center; gap: 6px; background: var(--surface-2); border: 1px solid var(--border); padding: 4px 9px; border-radius: 999px; font-size: 0.8rem; }
+    .tag-chip button { padding: 0 4px; border: none; background: transparent; color: var(--red); font-size: 0.9rem; cursor: pointer; }
     * { box-sizing: border-box; }
     body {
       margin: 0;
@@ -248,9 +271,12 @@
         <button id="tabOnHold" class="btn-tab">On Hold <span id="onHoldBadge" class="badge badge-age" style="margin-left:4px;">0</span></button>
         <button id="tabExpired" class="btn-tab">Expired <span id="expiredBadge" class="badge badge-age" style="margin-left:4px;">0</span></button>
         <button id="tabWorkspace" class="btn-tab">Prep Workspace</button>
+        <button id="tabProfile" class="btn-tab">My Profile</button>
+        <button id="tabUsage" class="btn-tab">Usage &amp; Quotas</button>
       </div>
     </div>
     <div class="hdr-actions">
+      <button id="btnThemeToggle" title="Toggle Dark / Light Mode">☀️ Light</button>
       <button id="btnSync" class="btn-primary">Sync Shortlist</button>
       <button id="btnOpenSetup">Setup &amp; Backup</button>
     </div>
@@ -302,6 +328,18 @@
           <label for="fCompany" style="margin-top:0;">Company</label>
           <select id="fCompany" style="width:100%;">
             <option value="all" selected>All Companies</option>
+          </select>
+        </div>
+        <div>
+          <label for="fCompType" style="margin-top:0;">Company Type</label>
+          <select id="fCompType" style="width:100%;">
+            <option value="all" selected>All Types</option>
+            <option value="MNC">MNC</option>
+            <option value="GCC">GCC</option>
+            <option value="Startup">Startup</option>
+            <option value="Indian Enterprise">Indian Enterprise</option>
+            <option value="Staffing / Consultancy">Staffing / Consultancy</option>
+            <option value="Unknown">Unknown</option>
           </select>
         </div>
         <div>
@@ -378,6 +416,103 @@
     </div>
     <div id="expiredTiles" class="tile-grid">
       <div class="card"><p class="muted" style="margin:0;">No expired postings.</p></div>
+    </div>
+  </section>
+
+  <!-- VIEW 3: NO-CODE MY PROFILE EDITOR -->
+  <section id="viewProfile" class="dash-wrap" style="display:none;">
+    <div class="card">
+      <div class="filter-row">
+        <div>
+          <h2 style="margin:0;">My Profile (No-Code Sync to Private State Repo)</h2>
+          <p class="muted" style="margin:4px 0 0;">Edits your non-PII skills, certifications, and work experience and syncs <code>candidate_profile.json</code> to private <code>project-74-state</code>. Phone, email, and LinkedIn stay strictly in browser <code>localStorage</code>.</p>
+        </div>
+        <button id="btnSaveSyncProfile" class="btn-green">Save &amp; Sync Profile</button>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Headline &amp; Experience</h3>
+      <div class="filter-bar">
+        <div><label for="pfDesignation">Designation</label><input id="pfDesignation" type="text" placeholder="Business Analyst" /></div>
+        <div><label for="pfHeadline">Headline Tags</label><input id="pfHeadline" type="text" placeholder="Process Improvement, Automation &amp; Data Analysis" /></div>
+        <div><label for="pfExpYears">Total Experience (Yrs)</label><input id="pfExpYears" type="text" placeholder="3.86" /></div>
+        <div><label for="pfNotice">Notice Period</label><input id="pfNotice" type="text" placeholder="Immediate" /></div>
+        <div><label for="pfCity">Current City</label><input id="pfCity" type="text" placeholder="Bengaluru" /></div>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Skills Manager</h3>
+      <div style="display:flex; gap:8px; margin-bottom:10px; max-width:520px;">
+        <input id="pfNewSkill" type="text" placeholder="Add a skill (e.g. Oracle Fusion, SQL, UAT)..." />
+        <button id="btnAddSkill" class="btn-primary">+ Add Skill</button>
+      </div>
+      <div id="pfSkillsWrap" class="chips"></div>
+    </div>
+    <div class="card">
+      <div class="filter-row">
+        <h3 style="margin:0;">Certifications Manager</h3>
+        <button id="btnAddCert" class="btn-primary">+ Add Certification</button>
+      </div>
+      <div id="pfCertsWrap" style="display:flex; flex-direction:column; gap:8px;"></div>
+    </div>
+    <div class="card">
+      <div class="filter-row">
+        <h3 style="margin:0;">Work Experience Manager</h3>
+        <button id="btnAddExpRole" class="btn-primary">+ Add Role</button>
+      </div>
+      <div id="pfExpWrap" style="display:flex; flex-direction:column; gap:12px;"></div>
+    </div>
+  </section>
+
+  <!-- VIEW 4: USAGE & QUOTAS DASHBOARD -->
+  <section id="viewUsage" class="dash-wrap" style="display:none;">
+    <div class="card">
+      <div class="filter-row" style="flex-wrap:wrap;">
+        <h2 style="margin:0;">Usage &amp; Quotas Telemetry</h2>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <select id="uYear"></select>
+          <select id="uMonth">
+            <option value="all" selected>All Months (Jan–Dec)</option>
+            <option value="1">Jan</option><option value="2">Feb</option><option value="3">Mar</option>
+            <option value="4">Apr</option><option value="5">May</option><option value="6">Jun</option>
+            <option value="7">Jul</option><option value="8">Aug</option><option value="9">Sep</option>
+            <option value="10">Oct</option><option value="11">Nov</option><option value="12">Dec</option>
+          </select>
+        </div>
+      </div>
+    </div>
+    <div class="kpi-grid" style="grid-template-columns:repeat(3, minmax(0, 1fr));">
+      <div class="kpi-card">
+        <div class="kpi-lbl">SerpApi Monthly Quota (Free Tier)</div>
+        <div id="uSerpVal" class="kpi-val" style="color:var(--accent);">0 / 250</div>
+        <div class="prog-track"><div id="uSerpBar" class="prog-fill" style="width:0%;"></div></div>
+        <div id="uSerpSub" class="muted" style="margin-top:4px; font-size:0.78rem;">Exact count from SerpApi Account API</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">GitHub Actions Minutes</div>
+        <div id="uGhVal" class="kpi-val" style="color:var(--green);">0.0 mins</div>
+        <div style="margin-top:4px;"><span class="badge badge-applied">Public Repo · Unlimited ($0)</span></div>
+        <div class="prog-track"><div id="uGhBar" class="prog-fill" style="width:0%; background:var(--green);"></div></div>
+        <div id="uGhSub" class="muted" style="margin-top:4px; font-size:0.78rem;">Ref: 0.0 / 2,000 private-repo mins</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">Gemini API Scoring (Free Tier)</div>
+        <div id="uGemVal" class="kpi-val" style="color:var(--amber);">0 calls</div>
+        <div id="uGemSub" class="muted" style="margin-top:6px;">0 jobs scored in selected period</div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="filter-row" style="flex-wrap:wrap;">
+        <h3 id="uChartTitle" style="margin:0;">Usage Trend</h3>
+        <div class="view-tabs">
+          <button id="uMetricSerp" class="btn-tab active">SerpApi Calls</button>
+          <button id="uMetricGh" class="btn-tab">GitHub Minutes</button>
+          <button id="uMetricGem" class="btn-tab">Gemini Calls</button>
+        </div>
+      </div>
+      <div id="usageChartWrap" style="width:100%; overflow-x:auto; margin-top:10px;">
+        <svg id="usageChartSvg" viewBox="0 0 760 220" style="width:100%; max-height:240px;"></svg>
+      </div>
     </div>
   </section>
 
@@ -692,6 +827,8 @@
       allJobsRaw: [],
       employers: {},
       companyProfiles: {},
+      usageLogs: [],
+      usageMetric: "serpapi",
       intelModalJob: null,
       selectedKey: null,
       activeView: "dashboard",
@@ -955,6 +1092,7 @@
       const jobs = [];
       const employers = {};
       const companyProfiles = {};
+      const usageLogs = [];
       const re = /^INSERT INTO (\w+) \(([^)]+)\) VALUES \((.*)\);$/;
       for (const line of sqlText.split(/\r?\n/)) {
         const m = line.match(re);
@@ -967,8 +1105,9 @@
         if (table === "jobs") jobs.push(obj);
         else if (table === "employers") employers[obj.company_slug] = obj;
         else if (table === "company_profiles") companyProfiles[obj.company_key] = obj;
+        else if (table === "usage_logs") usageLogs.push(obj);
       }
-      return { jobs, employers, companyProfiles };
+      return { jobs, employers, companyProfiles, usageLogs };
     }
 
     function safeJsonArray(str) {
@@ -989,16 +1128,66 @@
       const isHold = view === "on_hold";
       const isExp = view === "expired";
       const isWork = view === "workspace";
+      const isProf = view === "profile";
+      const isUsage = view === "usage";
       $("viewDashboard").style.display = isDash ? "flex" : "none";
       $("viewManualReview").style.display = isManual ? "flex" : "none";
       $("viewOnHold").style.display = isHold ? "flex" : "none";
       $("viewExpired").style.display = isExp ? "flex" : "none";
       $("viewWorkspace").style.display = isWork ? "grid" : "none";
+      $("viewProfile").style.display = isProf ? "flex" : "none";
+      $("viewUsage").style.display = isUsage ? "flex" : "none";
       $("tabDashboard").className = "btn-tab" + (isDash ? " active" : "");
       $("tabManualReview").className = "btn-tab" + (isManual ? " active" : "");
       $("tabOnHold").className = "btn-tab" + (isHold ? " active" : "");
       $("tabExpired").className = "btn-tab" + (isExp ? " active" : "");
       $("tabWorkspace").className = "btn-tab" + (isWork ? " active" : "");
+      $("tabProfile").className = "btn-tab" + (isProf ? " active" : "");
+      $("tabUsage").className = "btn-tab" + (isUsage ? " active" : "");
+      if (isProf) renderProfileEditor();
+      if (isUsage) renderUsageDashboard();
+    }
+
+    const THEME_KEY = "project74_theme_v1";
+    function applyTheme(theme) {
+      const t = theme === "light" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", t);
+      localStorage.setItem(THEME_KEY, t);
+      if ($("btnThemeToggle")) $("btnThemeToggle").textContent = t === "light" ? "🌙 Dark" : "☀️ Light";
+    }
+    function toggleTheme() {
+      const cur = document.documentElement.getAttribute("data-theme") || "dark";
+      applyTheme(cur === "dark" ? "light" : "dark");
+      if (state.activeView === "usage") renderUsageDashboard();
+    }
+
+    function getCompanyProfileForJob(j) {
+      const key = String((j && j.company_slug) || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+      return state.companyProfiles[key] || loadIntelCache()[key] || null;
+    }
+
+    function formatCompanyUpper(j) {
+      const prof = getCompanyProfileForJob(j);
+      const emp = (state.employers && state.employers[j.company_slug]) || {};
+      const raw = (prof && prof.company_name) || emp.company_name || String(j.company_slug || "UNKNOWN").replace(/_/g, " ");
+      return raw.toUpperCase();
+    }
+
+    function renderJobMetaBadges(j) {
+      const prof = getCompanyProfileForJob(j);
+      const ctype = (prof && prof.company_type) || "Unknown";
+      const ind = (prof && prof.industry && prof.industry !== "Unknown") ? prof.industry : "";
+      const expTxt = j.experience_text || "";
+      const salTxt = j.salary_text || "";
+      const typo = Number(j.experience_typo_suspect) === 1;
+      const parts = [
+        `<span class="badge badge-age">${escapeHtml(ctype)}</span>`,
+        ind ? `<span class="badge badge-age">${escapeHtml(ind)}</span>` : "",
+        expTxt ? `<span class="badge badge-age">Exp: ${escapeHtml(expTxt)}</span>` : "",
+        salTxt ? `<span class="badge badge-applied">Salary: ${escapeHtml(salTxt)}</span>` : `<span class="muted" style="font-size:0.78rem;">Salary: Not mentioned</span>`,
+        typo ? `<span class="badge badge-typo" title="${escapeHtml(j.experience_typo_note || "Possible experience typo")}">⚠️ Check Exp Typo</span>` : ""
+      ];
+      return parts.filter(Boolean).join(" ");
     }
 
     const INTEL_CACHE_KEY = "project74_company_intel_cache_v1";
@@ -1114,10 +1303,11 @@
           <div class="job-top">
             <div>
               <strong>${escapeHtml(j.title || j.requisition_id || j.canonical_key)}</strong>
-              <div class="muted">${escapeHtml(j.company_slug)} · ${escapeHtml(j.location || "—")}</div>
+              <div><span class="co-title">${escapeHtml(formatCompanyUpper(j))}</span> <span class="muted">· ${escapeHtml(j.location || "—")}</span></div>
             </div>
             <span class="badge badge-score">${Number(j.ai_score || 0).toFixed(0)}/100</span>
           </div>
+          <div class="tile-meta">${renderJobMetaBadges(j)}</div>
           <div class="tile-meta">
             <span class="badge badge-open">on_hold</span>
             ${isExp ? `<span class="badge badge-discarded">Expired (${escapeHtml(j.expired_reason || "closed")})</span>` : `<span class="badge badge-age">${escapeHtml(relativeAgeLabel(j.posted_date))}</span>`}
@@ -1230,10 +1420,11 @@
           <div class="job-top">
             <div>
               <strong>${escapeHtml(j.title || j.requisition_id || j.canonical_key)}</strong>
-              <div class="muted">${escapeHtml(j.company_slug)} · ${escapeHtml(j.location || "—")}</div>
+              <div><span class="co-title">${escapeHtml(formatCompanyUpper(j))}</span> <span class="muted">· ${escapeHtml(j.location || "—")}</span></div>
             </div>
             <span class="badge badge-age">${Number(j.ai_score || 0).toFixed(0)}/100 · Manual</span>
           </div>
+          <div class="tile-meta">${renderJobMetaBadges(j)}</div>
           <div class="tile-meta">
             <span class="badge badge-age">${escapeHtml(relativeAgeLabel(j.posted_date))}</span>
             <span class="badge badge-age">Seen: ${escapeHtml(formatIstTimestamp(j.first_seen))}</span>
@@ -1343,6 +1534,7 @@
       const fStatus = $("fStatus").value;
       const fWindow = $("fWindow").value;
       const fComp = $("fCompany").value;
+      const fCompType = $("fCompType") ? $("fCompType").value : "all";
       const fSearch = ($("fSearch").value || "").trim().toLowerCase();
       const fSort = $("fSort").value;
 
@@ -1353,6 +1545,11 @@
         if (fStatus === "applied" && st !== "applied") return false;
         if (fStatus === "discarded" && st !== "discarded") return false;
         if (fComp !== "all" && j.company_slug !== fComp) return false;
+        if (fCompType !== "all") {
+          const prof = getCompanyProfileForJob(j);
+          const ct = (prof && prof.company_type) || "Unknown";
+          if (ct !== fCompType) return false;
+        }
         if (fWindow !== "all") {
           const maxD = Number(fWindow);
           const minAge = Math.min(daysSince(j.posted_date), daysSince(j.first_seen));
@@ -1397,9 +1594,11 @@
             <span class="badge badge-score">${Number(j.ai_score || 0).toFixed(0)}/100</span>
           </div>
           <div class="tile-meta">
-            <span><strong>${escapeHtml(j.company_slug)}</strong> · ${escapeHtml(j.location || "—")}</span>
+            <span class="co-title">${escapeHtml(formatCompanyUpper(j))}</span>
+            <span>· ${escapeHtml(j.location || "—")}</span>
             <span class="badge ${stClass}">${escapeHtml(st)}</span>
           </div>
+          <div class="tile-meta">${renderJobMetaBadges(j)}</div>
           <div class="tile-meta">
             <span class="badge badge-age">${escapeHtml(relativeAgeLabel(j.posted_date))}</span>
             <span>Shortlisted: ${escapeHtml(formatIstTimestamp(j.first_seen))}</span>
@@ -1505,6 +1704,7 @@
         const parsed = parseProject74Sql(state.rawSql);
         state.employers = parsed.employers;
         state.companyProfiles = Object.assign({}, loadIntelCache(), parsed.companyProfiles || {});
+        state.usageLogs = parsed.usageLogs || [];
         state.allJobsRaw = parsed.jobs;
         state.jobs = parsed.jobs
           .filter((j) => (j.ai_score !== null && Number(j.ai_score) >= 75) || j.alert_status === "shortlisted")
@@ -1525,6 +1725,9 @@
         renderManualReview();
         renderOnHold();
         renderExpired();
+        renderUsageDashboard();
+        // Pull non-PII candidate_profile.json from project-74-state if present (keeps phone/email/LinkedIn strictly local)
+        pullCandidateProfileFromGitHub().catch(() => {});
         const urlKey = new URLSearchParams(window.location.search).get("key");
         if (urlKey && state.jobs.some((j) => j.canonical_key === urlKey)) {
           selectJob(urlKey);
@@ -2561,6 +2764,9 @@
         renderManualReview();
         renderOnHold();
         renderExpired();
+        renderUsageDashboard();
+        // Pull non-PII candidate_profile.json from project-74-state if present (keeps phone/email/LinkedIn strictly local)
+        pullCandidateProfileFromGitHub().catch(() => {});
         if (state.selectedKey === j.canonical_key) {
           $("dStatus").textContent = newStatus;
           $("dStatus").className = "badge " + (newStatus === "applied" ? "badge-applied" : (newStatus === "discarded" ? "badge-discarded" : "badge-open"));
@@ -2668,10 +2874,295 @@
       e.target.value = "";
     };
 
+    // ---- No-Code My Profile Editor & P0 SHA-Safe Sync (Zero PII uploaded)
+    let profileDraft = { skills: [], certifications: [], experience: [] };
+
+    function flattenSkillsFromResume(r) {
+      if (Array.isArray(r.skills) && r.skills.length) return r.skills.map((s) => String(s).trim()).filter(Boolean);
+      if (r.core_skills && typeof r.core_skills === "object") {
+        return Object.values(r.core_skills).flat().map((s) => String(s).trim()).filter(Boolean);
+      }
+      return [];
+    }
+
+    function renderProfileEditor() {
+      const r = state.master_resume_json || DEFAULT_RESUME;
+      const ans = state.standard_answers_json || DEFAULT_ANSWERS;
+      $("pfDesignation").value = r.designation || "Business Analyst";
+      $("pfHeadline").value = r.headline_tags || r.headline || "";
+      $("pfExpYears").value = ans.total_experience_years || "3.86";
+      $("pfNotice").value = r.notice_period || ans.notice_period || "Immediate";
+      $("pfCity").value = ans.current_city || "Bengaluru";
+
+      profileDraft.skills = [...new Set(flattenSkillsFromResume(r))];
+      profileDraft.certifications = (Array.isArray(r.certifications) ? r.certifications : []).map((c) => (
+        typeof c === "string" ? { name: c, issuer: "", date: "" } : { name: c.name || "", issuer: c.issuer || "", date: c.date || "", url: c.url || "" }
+      ));
+      profileDraft.experience = normalizeExperience(r.experience).map((e) => ({
+        title: e.title || "Business Analyst",
+        company: e.company || "",
+        period: e.period || "",
+        location: e.location || "",
+        domain_note: e.domain_note || "",
+        bullets: toList(e.bullets),
+        selected_improvements: e.selected_improvements || []
+      }));
+      renderProfileCollections();
+    }
+
+    function renderProfileCollections() {
+      const sw = $("pfSkillsWrap");
+      sw.innerHTML = "";
+      profileDraft.skills.forEach((sk, idx) => {
+        const span = document.createElement("span");
+        span.className = "tag-chip";
+        span.innerHTML = `${escapeHtml(sk)} <button title="Remove">×</button>`;
+        span.querySelector("button").onclick = () => { profileDraft.skills.splice(idx, 1); renderProfileCollections(); };
+        sw.appendChild(span);
+      });
+
+      const cw = $("pfCertsWrap");
+      cw.innerHTML = "";
+      profileDraft.certifications.forEach((c, idx) => {
+        const row = document.createElement("div");
+        row.className = "subcard";
+        row.style.marginTop = "0";
+        row.innerHTML = `
+          <div style="display:grid; grid-template-columns:2fr 1fr 1fr auto; gap:8px; align-items:center;">
+            <input type="text" class="c-name" value="${escapeHtml(c.name)}" placeholder="Certification name" />
+            <input type="text" class="c-issuer" value="${escapeHtml(c.issuer)}" placeholder="Issuer" />
+            <input type="text" class="c-date" value="${escapeHtml(c.date)}" placeholder="Date" />
+            <button class="btn-red c-del">Delete</button>
+          </div>`;
+        row.querySelector(".c-name").oninput = (e) => { c.name = e.target.value; };
+        row.querySelector(".c-issuer").oninput = (e) => { c.issuer = e.target.value; };
+        row.querySelector(".c-date").oninput = (e) => { c.date = e.target.value; };
+        row.querySelector(".c-del").onclick = () => { profileDraft.certifications.splice(idx, 1); renderProfileCollections(); };
+        cw.appendChild(row);
+      });
+
+      const ew = $("pfExpWrap");
+      ew.innerHTML = "";
+      profileDraft.experience.forEach((ex, rIdx) => {
+        const card = document.createElement("div");
+        card.className = "subcard";
+        card.style.marginTop = "0";
+        card.innerHTML = `
+          <div style="display:grid; grid-template-columns:1fr 1.5fr 1fr auto; gap:8px; margin-bottom:8px;">
+            <input type="text" class="e-title" value="${escapeHtml(ex.title)}" placeholder="Role" />
+            <input type="text" class="e-co" value="${escapeHtml(ex.company)}" placeholder="Company" />
+            <input type="text" class="e-per" value="${escapeHtml(ex.period)}" placeholder="Dates" />
+            <button class="btn-red e-del">Delete Role</button>
+          </div>
+          <div class="e-bullets" style="display:flex; flex-direction:column; gap:6px;"></div>
+          <button class="btn-primary e-add-b" style="margin-top:8px; padding:4px 10px; font-size:0.78rem;">+ Add Bullet</button>`;
+        card.querySelector(".e-title").oninput = (e) => { ex.title = e.target.value; };
+        card.querySelector(".e-co").oninput = (e) => { ex.company = e.target.value; };
+        card.querySelector(".e-per").oninput = (e) => { ex.period = e.target.value; };
+        card.querySelector(".e-del").onclick = () => { profileDraft.experience.splice(rIdx, 1); renderProfileCollections(); };
+        const bw = card.querySelector(".e-bullets");
+        ex.bullets.forEach((b, bIdx) => {
+          const brow = document.createElement("div");
+          brow.style.cssText = "display:flex; gap:6px; align-items:center;";
+          brow.innerHTML = `<input type="text" value="${escapeHtml(b)}" style="flex:1;" /><button class="btn-red" style="padding:4px 8px;">×</button>`;
+          brow.querySelector("input").oninput = (e) => { ex.bullets[bIdx] = e.target.value; };
+          brow.querySelector("button").onclick = () => { ex.bullets.splice(bIdx, 1); renderProfileCollections(); };
+          bw.appendChild(brow);
+        });
+        card.querySelector(".e-add-b").onclick = () => { ex.bullets.push(""); renderProfileCollections(); };
+        ew.appendChild(card);
+      });
+    }
+
+    async function pullCandidateProfileFromGitHub() {
+      if (!state.gh_token) return;
+      try {
+        const f = await fetchGitHubFile(state.repo, "candidate_profile.json", state.branch, state.gh_token);
+        const remote = JSON.parse(f.text);
+        if (!remote || typeof remote !== "object") return;
+        const r = Object.assign({}, state.master_resume_json || DEFAULT_RESUME);
+        if (remote.designation) r.designation = remote.designation;
+        if (remote.headline_tags) r.headline_tags = remote.headline_tags;
+        if (remote.notice_period) r.notice_period = remote.notice_period;
+        if (Array.isArray(remote.skills) && remote.skills.length) r.skills = remote.skills;
+        if (Array.isArray(remote.certifications) && remote.certifications.length) r.certifications = remote.certifications;
+        if (Array.isArray(remote.experience) && remote.experience.length) r.experience = remote.experience;
+        state.master_resume_json = r;
+        const ans = Object.assign({}, state.standard_answers_json || DEFAULT_ANSWERS);
+        if (remote.total_experience_years) ans.total_experience_years = String(remote.total_experience_years);
+        if (remote.current_city) ans.current_city = remote.current_city;
+        state.standard_answers_json = ans;
+        persistLocalState();
+        $("inResumeJson").value = JSON.stringify(state.master_resume_json, null, 2);
+      } catch {}
+    }
+
+    async function saveAndSyncProfile() {
+      const r = Object.assign({}, state.master_resume_json || DEFAULT_RESUME);
+      r.designation = $("pfDesignation").value.trim() || "Business Analyst";
+      r.headline_tags = $("pfHeadline").value.trim();
+      r.notice_period = $("pfNotice").value.trim() || "Immediate";
+      r.skills = profileDraft.skills.filter(Boolean);
+      r.certifications = profileDraft.certifications.filter((c) => c.name.trim());
+      r.experience = profileDraft.experience.filter((e) => e.company.trim() || e.title.trim());
+      state.master_resume_json = r;
+
+      const ans = Object.assign({}, state.standard_answers_json || DEFAULT_ANSWERS);
+      ans.total_experience_years = $("pfExpYears").value.trim() || "3.86";
+      ans.notice_period = r.notice_period;
+      ans.current_city = $("pfCity").value.trim() || "Bengaluru";
+      state.standard_answers_json = ans;
+      persistLocalState();
+      $("inResumeJson").value = JSON.stringify(state.master_resume_json, null, 2);
+      $("inAnswersJson").value = JSON.stringify(state.standard_answers_json, null, 2);
+
+      // Build strictly non-PII candidate_profile.json (NEVER upload phone, email, LinkedIn, or full_name)
+      const sanitized = {
+        designation: r.designation,
+        headline_tags: r.headline_tags,
+        total_experience_years: Number(ans.total_experience_years) || 3.86,
+        max_acceptable_min_experience_years: 5.5,
+        notice_period: r.notice_period,
+        current_city: ans.current_city,
+        skills: r.skills,
+        certifications: r.certifications.map((c) => ({ name: c.name, issuer: c.issuer, date: c.date })),
+        experience: r.experience.map((e) => ({ title: e.title, company: e.company, period: e.period, domain_note: e.domain_note || "", bullets: e.bullets })),
+        updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+      };
+
+      if (!state.gh_token) {
+        showStatus("Profile saved locally in localStorage (add GitHub PAT in Setup to sync to project-74-state).", "ok");
+        return;
+      }
+      $("btnSaveSyncProfile").disabled = true;
+      showStatus(`Syncing non-PII candidate_profile.json to ${state.repo}@${state.branch}...`, "ok");
+      try {
+        let sha = undefined;
+        try {
+          const existing = await fetchGitHubFile(state.repo, "candidate_profile.json", state.branch, state.gh_token);
+          sha = existing.sha;
+        } catch {}
+        const body = {
+          message: "Update non-PII candidate_profile.json via Prep Studio",
+          content: utf8ToB64(JSON.stringify(sanitized, null, 2) + "\n"),
+          branch: state.branch
+        };
+        if (sha) body.sha = sha;
+        const put = await fetch(`https://api.github.com/repos/${state.repo}/contents/candidate_profile.json`, {
+          method: "PUT",
+          headers: { "Authorization": `Bearer ${state.gh_token}`, "Accept": "application/vnd.github+json", "Content-Type": "application/json" },
+          body: JSON.stringify(body)
+        });
+        if (!put.ok) throw new Error(`GitHub HTTP ${put.status}`);
+        showStatus("Saved locally & synced non-PII candidate_profile.json to project-74-state.", "ok");
+      } catch (e) {
+        showStatus("Profile saved locally, but GitHub sync failed: " + e.message, "err");
+      } finally {
+        $("btnSaveSyncProfile").disabled = false;
+      }
+    }
+
+    // ---- Usage & Quotas Dashboard (Pure Inline SVG Bar Chart)
+    function renderUsageDashboard() {
+      const logs = state.usageLogs || [];
+      const curYear = new Date().getUTCFullYear();
+      const years = [...new Set([curYear, ...logs.map((l) => Number(l.run_year)).filter(Boolean)])].sort((a, b) => b - a);
+      const ySel = $("uYear");
+      const prevY = ySel.value || String(curYear);
+      ySel.innerHTML = years.map((y) => `<option value="${y}">${y}</option>`).join("");
+      ySel.value = years.includes(Number(prevY)) ? prevY : String(years[0]);
+
+      const selYear = Number(ySel.value);
+      const selMonth = $("uMonth").value;
+      const filtered = logs.filter((l) => Number(l.run_year) === selYear && (selMonth === "all" || Number(l.run_month) === Number(selMonth)));
+
+      const totalGh = filtered.reduce((s, l) => s + Number(l.github_minutes || 0), 0);
+      const totalGem = filtered.reduce((s, l) => s + Number(l.gemini_calls_run || 0), 0);
+      const totalScored = filtered.reduce((s, l) => s + Number(l.jobs_scored || 0), 0);
+      const totalSerpSum = filtered.reduce((s, l) => s + Number(l.serpapi_calls_run || 0), 0);
+      const latestWithSerp = [...filtered].reverse().find((l) => l.serpapi_month_used !== null && l.serpapi_month_used !== undefined && l.serpapi_month_used !== "");
+      const serpUsed = latestWithSerp ? Number(latestWithSerp.serpapi_month_used) : totalSerpSum;
+      const serpLimit = (latestWithSerp && Number(latestWithSerp.serpapi_month_limit)) || 250;
+
+      $("uSerpVal").textContent = `${serpUsed} / ${serpLimit} searches`;
+      $("uSerpBar").style.width = `${Math.min(100, (serpUsed / Math.max(1, serpLimit)) * 100).toFixed(1)}%`;
+      $("uSerpSub").textContent = latestWithSerp ? `Exact SerpApi Account API reading (${latestWithSerp.run_date})` : `Logged run sum (${filtered.length} run(s))`;
+
+      $("uGhVal").textContent = `${totalGh.toFixed(1)} mins`;
+      $("uGhBar").style.width = `${Math.min(100, (totalGh / 2000) * 100).toFixed(1)}%`;
+      $("uGhSub").textContent = `Ref: ${totalGh.toFixed(1)} / 2,000 private-repo mins (${((totalGh / 2000) * 100).toFixed(1)}%)`;
+
+      $("uGemVal").textContent = `${totalGem} calls`;
+      $("uGemSub").textContent = `${totalScored} jobs scored in selected period`;
+
+      const metric = state.usageMetric || "serpapi";
+      $("uMetricSerp").className = "btn-tab" + (metric === "serpapi" ? " active" : "");
+      $("uMetricGh").className = "btn-tab" + (metric === "github" ? " active" : "");
+      $("uMetricGem").className = "btn-tab" + (metric === "gemini" ? " active" : "");
+
+      const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      let buckets = [];
+      if (selMonth === "all") {
+        $("uChartTitle").textContent = `Monthly ${metric === "serpapi" ? "SerpApi Calls" : (metric === "github" ? "GitHub Minutes" : "Gemini Calls")} (${selYear})`;
+        buckets = MONTHS.map((lbl, idx) => {
+          const mLogs = filtered.filter((l) => Number(l.run_month) === idx + 1);
+          const val = mLogs.reduce((s, l) => s + Number(metric === "serpapi" ? (l.serpapi_calls_run || 0) : (metric === "github" ? (l.github_minutes || 0) : (l.gemini_calls_run || 0))), 0);
+          return { label: lbl, value: val };
+        });
+      } else {
+        const mNum = Number(selMonth);
+        $("uChartTitle").textContent = `Daily ${metric === "serpapi" ? "SerpApi Calls" : (metric === "github" ? "GitHub Minutes" : "Gemini Calls")} (${MONTHS[mNum - 1]} ${selYear})`;
+        const byDay = {};
+        for (const l of filtered) {
+          const d = String(l.run_date || "").slice(8, 10) || "01";
+          byDay[d] = (byDay[d] || 0) + Number(metric === "serpapi" ? (l.serpapi_calls_run || 0) : (metric === "github" ? (l.github_minutes || 0) : (l.gemini_calls_run || 0)));
+        }
+        const days = Object.keys(byDay).sort();
+        buckets = days.length ? days.map((d) => ({ label: `D${d}`, value: byDay[d] })) : [{ label: "No runs", value: 0 }];
+      }
+
+      const svg = $("usageChartSvg");
+      const W = 760, H = 220, padL = 42, padB = 30, padT = 18;
+      const plotW = W - padL - 16, plotH = H - padT - padB;
+      const maxVal = Math.max(1, ...buckets.map((b) => b.value));
+      const barW = Math.max(14, Math.min(44, Math.floor(plotW / Math.max(1, buckets.length)) - 8));
+      const step = plotW / Math.max(1, buckets.length);
+      const fillCol = metric === "serpapi" ? "var(--accent)" : (metric === "github" ? "var(--green)" : "var(--amber)");
+      let inner = `<line x1="${padL}" y1="${padT + plotH}" x2="${W - 12}" y2="${padT + plotH}" stroke="var(--border)" stroke-width="1"/>`;
+      buckets.forEach((b, i) => {
+        const bh = Math.round((b.value / maxVal) * plotH);
+        const x = padL + i * step + (step - barW) / 2;
+        const y = padT + plotH - bh;
+        const valLbl = metric === "github" ? b.value.toFixed(1) : String(Math.round(b.value));
+        inner += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW}" height="${Math.max(2, bh)}" rx="4" fill="${fillCol}" opacity="0.9"></rect>`;
+        if (b.value > 0) inner += `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(12, y - 4).toFixed(1)}" text-anchor="middle" font-size="10" fill="var(--text)">${valLbl}</text>`;
+        inner += `<text x="${(x + barW / 2).toFixed(1)}" y="${H - 10}" text-anchor="middle" font-size="10" fill="var(--muted)">${escapeHtml(b.label)}</text>`;
+      });
+      svg.innerHTML = inner;
+    }
+
     loadLocalConfig();
+    applyTheme(localStorage.getItem(THEME_KEY) || "dark");
+    $("btnThemeToggle").onclick = toggleTheme;
+    if ($("fCompType")) $("fCompType").onchange = renderDashboard;
     $("tabManualReview").onclick = () => switchView("manual");
     $("tabOnHold").onclick = () => switchView("on_hold");
     $("tabExpired").onclick = () => switchView("expired");
+    $("tabProfile").onclick = () => switchView("profile");
+    $("tabUsage").onclick = () => switchView("usage");
+    $("btnSaveSyncProfile").onclick = saveAndSyncProfile;
+    $("btnAddSkill").onclick = () => {
+      const v = $("pfNewSkill").value.trim();
+      if (v && !profileDraft.skills.includes(v)) { profileDraft.skills.push(v); renderProfileCollections(); }
+      $("pfNewSkill").value = "";
+    };
+    $("btnAddCert").onclick = () => { profileDraft.certifications.push({ name: "", issuer: "", date: "" }); renderProfileCollections(); };
+    $("btnAddExpRole").onclick = () => { profileDraft.experience.push({ title: "Business Analyst", company: "", period: "", location: "", bullets: [""] }); renderProfileCollections(); };
+    $("uYear").onchange = renderUsageDashboard;
+    $("uMonth").onchange = renderUsageDashboard;
+    $("uMetricSerp").onclick = () => { state.usageMetric = "serpapi"; renderUsageDashboard(); };
+    $("uMetricGh").onclick = () => { state.usageMetric = "github"; renderUsageDashboard(); };
+    $("uMetricGem").onclick = () => { state.usageMetric = "gemini"; renderUsageDashboard(); };
     $("btnCloseIntel").onclick = () => $("intelModal").classList.remove("open");
     $("intelModal").onclick = (e) => { if (e.target === $("intelModal")) $("intelModal").classList.remove("open"); };
     $("btnFetchIntelNow").onclick = fetchCompanyIntelInBrowser;

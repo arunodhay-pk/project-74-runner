@@ -74,13 +74,18 @@ CREATE TABLE IF NOT EXISTS jobs (
     is_expired INTEGER NOT NULL DEFAULT 0,
     expired_at TEXT,
     expired_reason TEXT,
-    missed_scans INTEGER NOT NULL DEFAULT 0
+    missed_scans INTEGER NOT NULL DEFAULT 0,
+    salary_text TEXT,
+    experience_text TEXT,
+    experience_typo_suspect INTEGER NOT NULL DEFAULT 0,
+    experience_typo_note TEXT
 );
 
 CREATE TABLE IF NOT EXISTS company_profiles (
     company_key TEXT PRIMARY KEY,
     company_name TEXT NOT NULL,
     company_type TEXT NOT NULL DEFAULT 'Unknown',
+    industry TEXT,
     established_year TEXT,
     employee_count TEXT,
     review_rating TEXT,
@@ -88,6 +93,21 @@ CREATE TABLE IF NOT EXISTS company_profiles (
     company_summary TEXT,
     intel_source TEXT NOT NULL DEFAULT 'unverified',
     updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS usage_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_date TEXT NOT NULL,
+    run_year INTEGER NOT NULL,
+    run_month INTEGER NOT NULL,
+    recorded_at TEXT NOT NULL,
+    workflow_name TEXT NOT NULL DEFAULT 'pilot-discovery',
+    github_minutes REAL DEFAULT 0,
+    serpapi_calls_run INTEGER DEFAULT 0,
+    serpapi_month_used INTEGER,
+    serpapi_month_limit INTEGER DEFAULT 250,
+    gemini_calls_run INTEGER DEFAULT 0,
+    jobs_scored INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS scan_health (
@@ -118,11 +138,17 @@ TABLE_COLUMNS = {
         "applied_at", "source_channel", "score_tier",
         "preliminary_score", "validated_score", "jd_completeness",
         "role_one_liner", "is_expired", "expired_at", "expired_reason", "missed_scans",
+        "salary_text", "experience_text", "experience_typo_suspect", "experience_typo_note",
     ),
     "company_profiles": (
-        "company_key", "company_name", "company_type", "established_year",
+        "company_key", "company_name", "company_type", "industry", "established_year",
         "employee_count", "review_rating", "work_life_balance", "company_summary",
         "intel_source", "updated_at",
+    ),
+    "usage_logs": (
+        "id", "run_date", "run_year", "run_month", "recorded_at", "workflow_name",
+        "github_minutes", "serpapi_calls_run", "serpapi_month_used", "serpapi_month_limit",
+        "gemini_calls_run", "jobs_scored",
     ),
     "scan_health": (
         "id", "run_id", "company_slug", "status", "jobs_seen", "error_detail", "checked_at",
@@ -168,11 +194,20 @@ def _ensure_migrations(conn):
         conn.execute("ALTER TABLE jobs ADD COLUMN expired_reason TEXT")
     if "missed_scans" not in job_cols:
         conn.execute("ALTER TABLE jobs ADD COLUMN missed_scans INTEGER NOT NULL DEFAULT 0")
+    if "salary_text" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN salary_text TEXT")
+    if "experience_text" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN experience_text TEXT")
+    if "experience_typo_suspect" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN experience_typo_suspect INTEGER NOT NULL DEFAULT 0")
+    if "experience_typo_note" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN experience_typo_note TEXT")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS company_profiles (
                company_key TEXT PRIMARY KEY,
                company_name TEXT NOT NULL,
                company_type TEXT NOT NULL DEFAULT 'Unknown',
+               industry TEXT,
                established_year TEXT,
                employee_count TEXT,
                review_rating TEXT,
@@ -180,6 +215,25 @@ def _ensure_migrations(conn):
                company_summary TEXT,
                intel_source TEXT NOT NULL DEFAULT 'unverified',
                updated_at TEXT NOT NULL
+           )"""
+    )
+    cp_cols = {r[1] for r in conn.execute("PRAGMA table_info(company_profiles)").fetchall()}
+    if "industry" not in cp_cols:
+        conn.execute("ALTER TABLE company_profiles ADD COLUMN industry TEXT")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS usage_logs (
+               id INTEGER PRIMARY KEY AUTOINCREMENT,
+               run_date TEXT NOT NULL,
+               run_year INTEGER NOT NULL,
+               run_month INTEGER NOT NULL,
+               recorded_at TEXT NOT NULL,
+               workflow_name TEXT NOT NULL DEFAULT 'pilot-discovery',
+               github_minutes REAL DEFAULT 0,
+               serpapi_calls_run INTEGER DEFAULT 0,
+               serpapi_month_used INTEGER,
+               serpapi_month_limit INTEGER DEFAULT 250,
+               gemini_calls_run INTEGER DEFAULT 0,
+               jobs_scored INTEGER DEFAULT 0
            )"""
     )
 
@@ -276,6 +330,7 @@ def export_db_to_sql(db_path, sql_path):
             ("employers", "company_slug"),
             ("company_profiles", "company_key"),
             ("jobs", "canonical_key"),
+            ("usage_logs", "id"),
             ("scan_health", "id"),
         ):
             cols = TABLE_COLUMNS[table]
@@ -449,6 +504,10 @@ def load_state_dict(db_path):
             "expired_at": r["expired_at"] if "expired_at" in r.keys() else None,
             "expired_reason": r["expired_reason"] if "expired_reason" in r.keys() else None,
             "missed_scans": int(r["missed_scans"]) if "missed_scans" in r.keys() and r["missed_scans"] is not None else 0,
+            "salary_text": r["salary_text"] if "salary_text" in r.keys() else None,
+            "experience_text": r["experience_text"] if "experience_text" in r.keys() else None,
+            "experience_typo_suspect": int(r["experience_typo_suspect"]) if "experience_typo_suspect" in r.keys() and r["experience_typo_suspect"] is not None else 0,
+            "experience_typo_note": r["experience_typo_note"] if "experience_typo_note" in r.keys() else None,
         }
     return {"schema_version": "1.0", "jobs": jobs}
 
@@ -488,6 +547,10 @@ def save_state_dict(db_path, state, metadata_by_key=None):
             expired_at = e["expired_at"] if "expired_at" in e else prev.get("expired_at")
             expired_reason = e["expired_reason"] if "expired_reason" in e else prev.get("expired_reason")
             missed_scans = int(e["missed_scans"]) if "missed_scans" in e and e["missed_scans"] is not None else int(prev.get("missed_scans") or 0)
+            salary_text = e.get("salary_text") or meta.get("salary_text") or prev.get("salary_text")
+            experience_text = e.get("experience_text") or meta.get("experience_text") or prev.get("experience_text")
+            experience_typo_suspect = int(e["experience_typo_suspect"]) if "experience_typo_suspect" in e and e["experience_typo_suspect"] is not None else int(prev.get("experience_typo_suspect") or 0)
+            experience_typo_note = e.get("experience_typo_note") or meta.get("experience_typo_note") or prev.get("experience_typo_note")
             conn.execute(
                 """INSERT OR REPLACE INTO jobs (
                        canonical_key, company_slug, requisition_id, title, location,
@@ -498,8 +561,9 @@ def save_state_dict(db_path, state, metadata_by_key=None):
                        failed_attempts, dlq_retry_count, next_retry_at, notification_payload_json,
                        applied_at, source_channel, score_tier,
                        preliminary_score, validated_score, jd_completeness,
-                       role_one_liner, is_expired, expired_at, expired_reason, missed_scans
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       role_one_liner, is_expired, expired_at, expired_reason, missed_scans,
+                       salary_text, experience_text, experience_typo_suspect, experience_typo_note
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     k,
                     company_slug,
@@ -537,6 +601,10 @@ def save_state_dict(db_path, state, metadata_by_key=None):
                     expired_at,
                     expired_reason,
                     missed_scans,
+                    salary_text,
+                    experience_text,
+                    experience_typo_suspect,
+                    experience_typo_note,
                 ),
             )
 
@@ -678,6 +746,7 @@ def merge_sql_state(remote_sql_path, local_db_path, out_sql_path):
                         ON CONFLICT(company_key) DO UPDATE SET
                             company_name = excluded.company_name,
                             company_type = excluded.company_type,
+                            industry = COALESCE(excluded.industry, company_profiles.industry),
                             established_year = COALESCE(excluded.established_year, company_profiles.established_year),
                             employee_count = COALESCE(excluded.employee_count, company_profiles.employee_count),
                             review_rating = COALESCE(excluded.review_rating, company_profiles.review_rating),
@@ -688,7 +757,32 @@ def merge_sql_state(remote_sql_path, local_db_path, out_sql_path):
                     tuple(r[c] for c in cp_cols),
                 )
 
-            # 4. Append new scan_health rows (dedup by run_id + company_slug + checked_at)
+            # 4. Append/deduplicate usage_logs (by recorded_at + workflow_name)
+            existing_usage = {
+                (r["recorded_at"], r["workflow_name"])
+                for r in mconn.execute("SELECT recorded_at, workflow_name FROM usage_logs").fetchall()
+            }
+            for r in lconn.execute(
+                """SELECT run_date, run_year, run_month, recorded_at, workflow_name,
+                          github_minutes, serpapi_calls_run, serpapi_month_used,
+                          serpapi_month_limit, gemini_calls_run, jobs_scored
+                   FROM usage_logs ORDER BY id ASC"""
+            ).fetchall():
+                uk = (r["recorded_at"], r["workflow_name"])
+                if uk not in existing_usage:
+                    mconn.execute(
+                        """INSERT INTO usage_logs (
+                               run_date, run_year, run_month, recorded_at, workflow_name,
+                               github_minutes, serpapi_calls_run, serpapi_month_used,
+                               serpapi_month_limit, gemini_calls_run, jobs_scored
+                           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        (r["run_date"], r["run_year"], r["run_month"], r["recorded_at"], r["workflow_name"],
+                         r["github_minutes"], r["serpapi_calls_run"], r["serpapi_month_used"],
+                         r["serpapi_month_limit"], r["gemini_calls_run"], r["jobs_scored"]),
+                    )
+                    existing_usage.add(uk)
+
+            # 5. Append new scan_health rows (dedup by run_id + company_slug + checked_at)
             existing_health = {
                 (r["run_id"], r["company_slug"], r["checked_at"])
                 for r in mconn.execute("SELECT run_id, company_slug, checked_at FROM scan_health").fetchall()
@@ -945,13 +1039,14 @@ def upsert_company_profile(db_path, profile):
     with _connect(db_path) as conn:
         conn.execute(
             """INSERT INTO company_profiles (
-                   company_key, company_name, company_type, established_year,
+                   company_key, company_name, company_type, industry, established_year,
                    employee_count, review_rating, work_life_balance, company_summary,
                    intel_source, updated_at
-               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(company_key) DO UPDATE SET
                    company_name = excluded.company_name,
                    company_type = excluded.company_type,
+                   industry = COALESCE(excluded.industry, company_profiles.industry),
                    established_year = COALESCE(excluded.established_year, company_profiles.established_year),
                    employee_count = COALESCE(excluded.employee_count, company_profiles.employee_count),
                    review_rating = COALESCE(excluded.review_rating, company_profiles.review_rating),
@@ -963,6 +1058,7 @@ def upsert_company_profile(db_path, profile):
                 profile["company_key"],
                 profile.get("company_name") or profile["company_key"],
                 profile.get("company_type") or "Unknown",
+                profile.get("industry") or "Unknown",
                 profile.get("established_year"),
                 profile.get("employee_count"),
                 profile.get("review_rating"),
@@ -970,6 +1066,36 @@ def upsert_company_profile(db_path, profile):
                 profile.get("company_summary"),
                 profile.get("intel_source") or "unverified",
                 now_iso,
+            ),
+        )
+
+
+def record_usage_log(db_path, entry):
+    """Insert one telemetry row into `usage_logs`."""
+    now = datetime.now(timezone.utc)
+    rec_at = entry.get("recorded_at") or now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    run_date = entry.get("run_date") or rec_at[:10]
+    run_year = int(entry.get("run_year") or int(run_date[:4]))
+    run_month = int(entry.get("run_month") or int(run_date[5:7]))
+    with _connect(db_path) as conn:
+        conn.execute(
+            """INSERT INTO usage_logs (
+                   run_date, run_year, run_month, recorded_at, workflow_name,
+                   github_minutes, serpapi_calls_run, serpapi_month_used,
+                   serpapi_month_limit, gemini_calls_run, jobs_scored
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                run_date,
+                run_year,
+                run_month,
+                rec_at,
+                entry.get("workflow_name") or "pilot-discovery",
+                round(float(entry.get("github_minutes") or 0.0), 2),
+                int(entry.get("serpapi_calls_run") or 0),
+                entry.get("serpapi_month_used"),
+                int(entry.get("serpapi_month_limit") or 250),
+                int(entry.get("gemini_calls_run") or 0),
+                int(entry.get("jobs_scored") or 0),
             ),
         )
 
