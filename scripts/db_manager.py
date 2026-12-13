@@ -66,7 +66,10 @@ CREATE TABLE IF NOT EXISTS jobs (
     notification_payload_json TEXT,
     applied_at TEXT,
     source_channel TEXT NOT NULL DEFAULT 'channel_b_direct',
-    score_tier TEXT
+    score_tier TEXT,
+    preliminary_score REAL,
+    validated_score REAL,
+    jd_completeness TEXT NOT NULL DEFAULT 'unknown'
 );
 
 CREATE TABLE IF NOT EXISTS scan_health (
@@ -95,6 +98,7 @@ TABLE_COLUMNS = {
         "first_seen", "fingerprint_first_seen", "last_seen", "terminal_at",
         "failed_attempts", "dlq_retry_count", "next_retry_at", "notification_payload_json",
         "applied_at", "source_channel", "score_tier",
+        "preliminary_score", "validated_score", "jd_completeness",
     ),
     "scan_health": (
         "id", "run_id", "company_slug", "status", "jobs_seen", "error_detail", "checked_at",
@@ -124,6 +128,12 @@ def _ensure_migrations(conn):
         conn.execute("ALTER TABLE jobs ADD COLUMN source_channel TEXT NOT NULL DEFAULT 'channel_b_direct'")
     if "score_tier" not in job_cols:
         conn.execute("ALTER TABLE jobs ADD COLUMN score_tier TEXT")
+    if "preliminary_score" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN preliminary_score REAL")
+    if "validated_score" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN validated_score REAL")
+    if "jd_completeness" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN jd_completeness TEXT NOT NULL DEFAULT 'unknown'")
 
     emp_cols = {r[1] for r in conn.execute("PRAGMA table_info(employers)").fetchall()}
     if "scan_batch" not in emp_cols:
@@ -378,6 +388,9 @@ def load_state_dict(db_path):
             "applied_at": r["applied_at"],
             "source_channel": r["source_channel"] if "source_channel" in r.keys() else "channel_b_direct",
             "score_tier": r["score_tier"] if "score_tier" in r.keys() else None,
+            "preliminary_score": r["preliminary_score"] if "preliminary_score" in r.keys() else None,
+            "validated_score": r["validated_score"] if "validated_score" in r.keys() else None,
+            "jd_completeness": r["jd_completeness"] if "jd_completeness" in r.keys() else "unknown",
         }
     return {"schema_version": "1.0", "jobs": jobs}
 
@@ -409,6 +422,9 @@ def save_state_dict(db_path, state, metadata_by_key=None):
             alert_status = e.get("alert_status") or e.get("state")
             source_channel = e.get("source_channel") or meta.get("source_channel") or prev.get("source_channel") or "channel_b_direct"
             score_tier = e.get("score_tier") or prev.get("score_tier")
+            preliminary_score = e.get("preliminary_score") if e.get("preliminary_score") is not None else prev.get("preliminary_score")
+            validated_score = e.get("validated_score") if e.get("validated_score") is not None else prev.get("validated_score")
+            jd_completeness = e.get("jd_completeness") or meta.get("jd_completeness") or prev.get("jd_completeness") or "unknown"
             conn.execute(
                 """INSERT OR REPLACE INTO jobs (
                        canonical_key, company_slug, requisition_id, title, location,
@@ -417,8 +433,9 @@ def save_state_dict(db_path, state, metadata_by_key=None):
                        matched_skills_json, skill_gaps_json, alert_status,
                        first_seen, fingerprint_first_seen, last_seen, terminal_at,
                        failed_attempts, dlq_retry_count, next_retry_at, notification_payload_json,
-                       applied_at, source_channel, score_tier
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       applied_at, source_channel, score_tier,
+                       preliminary_score, validated_score, jd_completeness
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     k,
                     company_slug,
@@ -448,6 +465,9 @@ def save_state_dict(db_path, state, metadata_by_key=None):
                     e.get("applied_at") if e.get("applied_at") is not None else prev.get("applied_at"),
                     source_channel,
                     score_tier,
+                    preliminary_score,
+                    validated_score,
+                    jd_completeness,
                 ),
             )
 
@@ -511,11 +531,14 @@ def record_scan_health(db_path, run_id, health_dict, checked_at):
 
 # ------------------------------------------------------------------ transactional concurrency merge
 _USER_TERMINAL_STATUSES = ("applied", "discarded", "closed")
+USER_OWNED_JOB_FIELDS = ("status", "applied_at", "terminal_at")
 
 
 def merge_sql_state(remote_sql_path, local_db_path, out_sql_path):
-    """Transactionally merge `local_db_path` onto the latest `remote_sql_path` without overwriting
-    user-modified Prep Studio job statuses (`applied`, `discarded`, `closed`) or `applied_at`.
+    """Transactionally merge `local_db_path` onto the latest `remote_sql_path` using strict field ownership:
+    - User owns application fields (`status` when in applied/discarded/closed, `applied_at`, user `terminal_at`,
+      and `jd_completeness == 'manual_full'`). Runner `open` never overwrites user `applied` or `discarded`.
+    - Runner owns discovery & scoring metadata (`ai_score`, `classification`, `state`, `last_seen`, etc.).
     """
     with tempfile.TemporaryDirectory() as td:
         merged_db = os.path.join(td, "merged.db")
@@ -546,7 +569,7 @@ def merge_sql_state(remote_sql_path, local_db_path, out_sql_path):
                     tuple(r[c] for c in emp_cols),
                 )
 
-            # 2. Merge jobs while STRICTLY preserving remote Prep Studio status/applied_at
+            # 2. Merge jobs with strict field ownership (remote user-owned fields preserved)
             remote_jobs = {
                 r["canonical_key"]: dict(r)
                 for r in mconn.execute("SELECT * FROM jobs").fetchall()
@@ -558,13 +581,15 @@ def merge_sql_state(remote_sql_path, local_db_path, out_sql_path):
                 d = dict(r)
                 rem = remote_jobs.get(d["canonical_key"])
                 if rem:
-                    # Preserve user-modified status & applied_at from Prep Studio
+                    # Preserve user-owned status, applied_at, terminal_at from Prep Studio
                     if rem.get("status") in _USER_TERMINAL_STATUSES and d.get("status") not in _USER_TERMINAL_STATUSES:
                         d["status"] = rem["status"]
                     if rem.get("applied_at") and not d.get("applied_at"):
                         d["applied_at"] = rem["applied_at"]
                     if rem.get("terminal_at") and not d.get("terminal_at"):
                         d["terminal_at"] = rem["terminal_at"]
+                    if rem.get("jd_completeness") == "manual_full" and d.get("jd_completeness") != "manual_full":
+                        d["jd_completeness"] = "manual_full"
                     # Union alerted_fingerprints
                     rem_af = json.loads(rem.get("alerted_fingerprints_json") or "[]")
                     loc_af = json.loads(d.get("alerted_fingerprints_json") or "[]")
@@ -651,6 +676,177 @@ def compute_daily_metrics(db_path, today_utc=None):
         "manual_review_65_74": manual_review,
         "confirmed_applications": applied_cnt,
     }
+
+
+def compute_non_overlapping_coverage(db_path, now_utc=None):
+    """P3 — Compute non-overlapping Direct vs Fallback coverage & 30-day recency metrics.
+
+    Buckets are strictly mutually exclusive:
+      direct_only + fallback_only + covered_by_both == unique_covered
+      unique_covered + uncovered == total_registry
+    """
+    from datetime import timedelta
+    now = now_utc or datetime.now(timezone.utc)
+    cutoff_30d = (now - timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    with _connect(db_path) as conn:
+        emps = conn.execute(
+            "SELECT company_slug, coverage_status, is_active, last_success_at FROM employers"
+        ).fetchall()
+        fb_job_slugs = {
+            r[0] for r in conn.execute(
+                "SELECT DISTINCT company_slug FROM jobs WHERE source_channel = 'channel_c_fallback'"
+            ).fetchall()
+        }
+        active_30d_slugs = {
+            r[0] for r in conn.execute(
+                "SELECT DISTINCT company_slug FROM jobs WHERE last_seen >= ?", (cutoff_30d,)
+            ).fetchall()
+        }
+
+    reg_slugs = {e["company_slug"] for e in emps}
+    direct_set = {
+        e["company_slug"] for e in emps
+        if e["coverage_status"] in ("COLLECTOR_WORKING_WITH_JOBS", "COLLECTOR_WORKING_NO_JOBS")
+    }
+    fallback_set = {
+        e["company_slug"] for e in emps
+        if e["coverage_status"] == "FALLBACK_COVERED" or e["company_slug"] in fb_job_slugs
+    }
+    both_set = direct_set & fallback_set
+    direct_only = direct_set - both_set
+    fallback_only = fallback_set - both_set
+    unique_covered = direct_set | fallback_set
+    uncovered = reg_slugs - unique_covered
+    lifetime_verified = {
+        e["company_slug"] for e in emps
+        if e["last_success_at"] or e["company_slug"] in unique_covered
+    }
+    active_30d_in_reg = active_30d_slugs & reg_slugs
+
+    return {
+        "total_registry": len(reg_slugs),
+        "direct_only": len(direct_only),
+        "fallback_only": len(fallback_only),
+        "covered_by_both": len(both_set),
+        "unique_covered": len(unique_covered),
+        "uncovered": len(uncovered),
+        "lifetime_verified_coverage": len(lifetime_verified),
+        "active_30d_vacancy_producing": len(active_30d_in_reg),
+        "active_30d_total_including_external": len(active_30d_slugs),
+    }
+
+
+# ------------------------------------------------------------------ P4: JD completeness migration & rollback
+JD_COMPLETENESS_VALUES = ("full", "snippet_only", "manual_full", "unknown")
+_TRUNCATION_MARKERS = ("...", "…", "read more", "click to view", "view full job")
+_RESP_MARKERS = ("responsibilities", "what you will do", "key duties", "role overview", "your role")
+_QUAL_MARKERS = ("qualifications", "requirements", "skills required", "must have", "experience required")
+
+
+def classify_jd_completeness(source_channel=None, description=None, detail_verified=False, manual_supplied=False):
+    """Evidence-based JD completeness classification (never relies on length alone).
+
+    Returns one of: 'full' | 'snippet_only' | 'manual_full' | 'unknown'.
+    """
+    if manual_supplied:
+        return "manual_full"
+    text = (description or "").strip()
+    if not text:
+        return "unknown"
+    low = text.lower()
+    has_trunc = any(m in low[-60:] for m in _TRUNCATION_MARKERS) or low.endswith("...")
+    has_resp = any(m in low for m in _RESP_MARKERS)
+    has_qual = any(m in low for m in _QUAL_MARKERS)
+
+    if source_channel in ("channel_a_broad", "channel_c_fallback") and not detail_verified:
+        if has_trunc or not (has_resp and has_qual):
+            return "snippet_only"
+        return "full"
+    if has_trunc:
+        return "snippet_only"
+    if has_resp and has_qual:
+        return "full"
+    if detail_verified and (has_resp or has_qual):
+        return "full"
+    return "unknown"
+
+
+def migrate_p4_jd_completeness(db_path, jd_evidence_by_key=None, recalculate_fn=None):
+    """Idempotent P4 migration adding `preliminary_score`, `validated_score`, `jd_completeness`.
+
+    - Preserves historical `ai_score` (`match_score`) untouched for shortlist visibility.
+    - Never blindly copies unverified historical `ai_score` into `validated_score`.
+    - Classifies existing rows strictly by evidence (defaults to 'unknown' when no JD evidence).
+    - For rows verified as 'full' with complete JD + resume evidence and `recalculate_fn`,
+      recalculates `validated_score` using the existing scoring logic.
+    """
+    jd_evidence_by_key = jd_evidence_by_key or {}
+    counts = {"total_rows": 0, "full": 0, "snippet_only": 0, "manual_full": 0, "unknown": 0, "recalculated": 0}
+    with _connect(db_path) as conn:
+        _ensure_migrations(conn)
+        rows = conn.execute("SELECT * FROM jobs ORDER BY canonical_key ASC").fetchall()
+        for r in rows:
+            counts["total_rows"] += 1
+            key = r["canonical_key"]
+            ev = jd_evidence_by_key.get(key)
+            if ev is not None:
+                comp = classify_jd_completeness(
+                    source_channel=r["source_channel"],
+                    description=ev.get("description"),
+                    detail_verified=bool(ev.get("detail_verified")),
+                    manual_supplied=bool(ev.get("manual_supplied")),
+                )
+            else:
+                # Existing rows already marked manual_full/full/snippet_only keep their verified value;
+                # otherwise default strictly to 'unknown' when no JD evidence is present.
+                existing_comp = r["jd_completeness"] if r["jd_completeness"] in JD_COMPLETENESS_VALUES else "unknown"
+                comp = existing_comp
+
+            prelim = r["preliminary_score"]
+            valid = r["validated_score"]
+            if comp == "snippet_only" and prelim is None and r["ai_score"] is not None:
+                prelim = r["ai_score"]
+            elif comp == "full" and valid is None and ev is not None and recalculate_fn is not None:
+                out = recalculate_fn(dict(r), ev.get("description", ""))
+                if isinstance(out, dict) and out.get("status") == "scored" and out.get("score") is not None:
+                    valid = float(out["score"])
+                    counts["recalculated"] += 1
+
+            conn.execute(
+                """UPDATE jobs
+                   SET jd_completeness = ?, preliminary_score = ?, validated_score = ?
+                   WHERE canonical_key = ?""",
+                (comp, prelim, valid, key),
+            )
+            counts[comp] += 1
+    return counts
+
+
+def rollback_p4_jd_completeness(db_path, backup_sql_path=None):
+    """Reversible rollback for P4 migration.
+
+    If `backup_sql_path` is provided, restores `db_path` cleanly from the pre-migration backup.
+    Otherwise rebuilds `jobs` without `preliminary_score`, `validated_score`, `jd_completeness`.
+    """
+    if backup_sql_path and os.path.exists(backup_sql_path):
+        if os.path.exists(db_path):
+            os.remove(db_path)
+        conn = sqlite3.connect(db_path)
+        try:
+            with conn:
+                conn.executescript(open(backup_sql_path, encoding="utf-8").read())
+        finally:
+            conn.close()
+        return {"mode": "restored_from_backup", "backup_sql_path": backup_sql_path}
+
+    legacy_cols = [c for c in TABLE_COLUMNS["jobs"] if c not in ("preliminary_score", "validated_score", "jd_completeness")]
+    col_list = ", ".join(legacy_cols)
+    with _connect(db_path) as conn:
+        conn.execute(f"CREATE TABLE jobs_rollback_tmp AS SELECT {col_list} FROM jobs")
+        conn.execute("DROP TABLE jobs")
+        conn.execute("ALTER TABLE jobs_rollback_tmp RENAME TO jobs")
+    return {"mode": "rebuilt_without_p4_columns", "remaining_columns": legacy_cols}
 
 
 # ------------------------------------------------------------------ migration helper

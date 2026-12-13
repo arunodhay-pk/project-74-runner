@@ -25,8 +25,8 @@ on:
         default: '0'
 
 concurrency:
-  group: project74-pilot
-  cancel-in-progress: false
+  group: project-74-discovery
+  queue: max
 
 permissions:
   contents: read

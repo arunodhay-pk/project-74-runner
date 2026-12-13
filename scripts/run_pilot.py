@@ -57,60 +57,74 @@ def load_dotenv(path):
 
 
 def git_checkpoint(state_dir, message, files=("project74.sql", "SHORTLIST_75_PLUS.md"),
-                   target_branch=None, db_path=None):
-    """Transactionally merge latest remote state (preserving Prep Studio applied/discarded)
-    and commit+push ONLY when files changed. Retries once on non-fast-forward conflict.
-    Raises CheckpointError on failure.
+                   target_branch=None, db_path=None, max_retries=3, push_timeout=45):
+    """Transactionally merge latest remote state (preserving Prep Studio user-owned fields)
+    and commit+push ONLY when files changed. Handles non-fast-forward rejection AND uncertain
+    push timeout by re-fetching remote state, inspecting remote content, re-merging, and retrying
+    with bounded attempts. Raises CheckpointError on failure.
     """
     branch = target_branch or os.environ.get("STATE_GIT_BRANCH", "state")
 
-    def git(*a):
-        return subprocess.run(["git", "-C", state_dir, *a], capture_output=True, text=True)
+    def git(*a, timeout=30):
+        return subprocess.run(["git", "-C", state_dir, *a], capture_output=True, text=True, timeout=timeout)
+
+    def _merge_from_remote():
+        if not (db_path and os.path.exists(db_path)):
+            return
+        fetch_r = git("fetch", "origin", branch)
+        if fetch_r.returncode != 0:
+            return
+        show_r = git("show", f"origin/{branch}:project74.sql")
+        if show_r.returncode != 0 or not show_r.stdout.strip():
+            return
+        remote_sql = os.path.join(state_dir, ".remote_project74.sql")
+        with open(remote_sql, "w", encoding="utf-8", newline="\n") as f:
+            f.write(show_r.stdout)
+        local_sql = os.path.join(state_dir, "project74.sql")
+        dbm.merge_sql_state(remote_sql, db_path, local_sql)
+        try:
+            os.remove(remote_sql)
+        except OSError:
+            pass
+        merged_db = db_path + ".merged"
+        dbm.load_db_from_sql(local_sql, merged_db)
+        dbm.export_shortlist_markdown(merged_db, os.path.join(state_dir, "SHORTLIST_75_PLUS.md"))
+        try:
+            os.remove(merged_db)
+        except OSError:
+            pass
 
     try:
-        for attempt in range(2):
-            if db_path and os.path.exists(db_path):
-                # Fetch latest remote branch & merge transactionally before committing
-                fetch_r = git("fetch", "origin", branch)
-                if fetch_r.returncode == 0:
-                    remote_sql = os.path.join(state_dir, ".remote_project74.sql")
-                    show_r = git("show", f"origin/{branch}:project74.sql")
-                    if show_r.returncode == 0 and show_r.stdout.strip():
-                        with open(remote_sql, "w", encoding="utf-8", newline="\n") as f:
-                            f.write(show_r.stdout)
-                        local_sql = os.path.join(state_dir, "project74.sql")
-                        dbm.merge_sql_state(remote_sql, db_path, local_sql)
-                        try:
-                            os.remove(remote_sql)
-                        except OSError:
-                            pass
-                        # Re-export shortlist markdown from merged state
-                        merged_db = db_path + ".merged"
-                        dbm.load_db_from_sql(local_sql, merged_db)
-                        dbm.export_shortlist_markdown(merged_db, os.path.join(state_dir, "SHORTLIST_75_PLUS.md"))
-                        try:
-                            os.remove(merged_db)
-                        except OSError:
-                            pass
+        for attempt in range(max_retries):
+            _merge_from_remote()
 
             if git("add", *files).returncode != 0:
                 raise sm.CheckpointError("git add failed")
             if git("diff", "--cached", "--quiet").returncode == 0:
-                return False  # no change -> no commit
+                return False  # no change -> already in sync
             if git("commit", "-m", message).returncode != 0:
                 raise sm.CheckpointError("git commit failed")
-            push_r = git("push", "origin", f"HEAD:{branch}")
-            if push_r.returncode == 0:
-                return True
-            if attempt == 0:
-                # Rewind local commit and retry transactional merge against updated remote
-                git("reset", "--soft", "HEAD~1")
+            local_head = git("rev-parse", "HEAD").stdout.strip()
+            try:
+                push_r = git("push", "origin", f"HEAD:{branch}", timeout=push_timeout)
+                if push_r.returncode == 0:
+                    return True
+                err_msg = push_r.stderr.strip()
+            except subprocess.TimeoutExpired:
+                # Uncertain timeout: inspect remote HEAD first before retrying
+                git("fetch", "origin", branch)
+                remote_head = git("rev-parse", f"origin/{branch}").stdout.strip()
+                if remote_head and remote_head == local_head:
+                    return True
+                err_msg = "git push timeout (uncertain)"
+
+            if attempt < max_retries - 1:
                 git("fetch", "origin", branch)
                 git("reset", "--mixed", f"origin/{branch}")
                 continue
-            raise sm.CheckpointError(f"git push failed: {push_r.stderr.strip()}")
+            raise sm.CheckpointError(f"git push failed after {max_retries} attempts: {err_msg}")
         return False
-    except OSError as exc:
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise sm.CheckpointError(str(exc))
 
 
@@ -249,6 +263,12 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
                           max_min_experience_years=exp_cap)
         src_channel = raw.get("source_channel") or "channel_b_direct"
         rec["source_channel"] = src_channel
+        jd_comp = raw.get("jd_completeness") or dbm.classify_jd_completeness(
+            source_channel=src_channel,
+            description=rec.get("description"),
+            detail_verified=rec.get("detail_verified", False),
+        )
+        rec["jd_completeness"] = jd_comp
         metadata_by_key[rec["canonical_key"]] = {
             "company_slug": rec["company_slug"],
             "requisition_id": rec.get("requisition_id"),
@@ -257,6 +277,7 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
             "posted_date": rec.get("source_posted_date"),
             "apply_url": rec.get("canonical_apply_url"),
             "source_channel": src_channel,
+            "jd_completeness": jd_comp,
         }
         existing = state["jobs"].get(rec["canonical_key"])
         needs_rescore = (scorer is not None and existing is not None
@@ -326,6 +347,11 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
                 tier, alert_st, should_notify = ng.classify_score_tier(score_val)
                 e["ai_score"] = score_val
                 e["score_tier"] = tier
+                e["jd_completeness"] = jd_comp
+                if jd_comp in ("full", "manual_full"):
+                    e["validated_score"] = score_val
+                elif jd_comp == "snippet_only":
+                    e["preliminary_score"] = score_val
                 e["matched_skills_json"] = json.dumps(score_outcome.get("matched_skills") or [], ensure_ascii=False)
                 e["skill_gaps_json"] = json.dumps(score_outcome.get("skill_gaps") or [], ensure_ascii=False)
                 e["alert_status"] = alert_st

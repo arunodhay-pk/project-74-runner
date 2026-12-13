@@ -1161,6 +1161,74 @@
       }
     }
 
+    async function fetchGitHubFile(repo, path, branch, token, timeoutMs = 20000) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const url = `https://api.github.com/repos/${repo}/contents/${path}?ref=${encodeURIComponent(branch)}`;
+        const r = await fetch(url, {
+          headers: { "Authorization": `Bearer ${token}`, "Accept": "application/vnd.github+json" },
+          signal: ctrl.signal
+        });
+        if (!r.ok) throw new Error(`GitHub fetch ${path} HTTP ${r.status}`);
+        const data = await r.json();
+        if (data.content && data.encoding === "base64") {
+          return { sha: data.sha, text: b64ToUtf8(data.content), size: data.size || 0 };
+        }
+        // Fallback for files exceeding the 1 MB inline Contents API representation
+        if (data.sha) {
+          const br = await fetch(`https://api.github.com/repos/${repo}/git/blobs/${data.sha}`, {
+            headers: { "Authorization": `Bearer ${token}`, "Accept": "application/vnd.github+json" },
+            signal: ctrl.signal
+          });
+          if (!br.ok) throw new Error(`GitHub blob fetch ${path} HTTP ${br.status}`);
+          const blob = await br.json();
+          return { sha: data.sha, text: b64ToUtf8(blob.content || ""), size: data.size || 0 };
+        }
+        throw new Error(`Empty content and missing sha for ${path}`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    function applyUserEditToSql(sqlText, canonicalKey, patch) {
+      const re = /^INSERT INTO jobs \(([^)]+)\) VALUES \((.*)\);$/;
+      let updated = false;
+      const newLines = sqlText.split(/\r?\n/).map((line) => {
+        const m = line.match(re);
+        if (!m) return line;
+        const cols = m[1].split(",").map((c) => c.trim());
+        const vals = parseSqlValues(m[2]);
+        const keyIdx = cols.indexOf("canonical_key");
+        if (keyIdx < 0 || vals[keyIdx] !== canonicalKey) return line;
+        for (const [colName, colVal] of Object.entries(patch)) {
+          const idx = cols.indexOf(colName);
+          if (idx >= 0 && colVal !== undefined) {
+            if (colName === "terminal_at" && vals[idx]) continue; // keep immutable terminal_at
+            vals[idx] = colVal;
+          }
+        }
+        updated = true;
+        return `INSERT INTO jobs (${cols.join(", ")}) VALUES (${vals.map(sqlLit).join(", ")});`;
+      });
+      return { updated, text: newLines.join("\n") };
+    }
+
+    function verifyEditLanded(sqlText, canonicalKey, patch) {
+      const parsed = parseProject74Sql(sqlText);
+      const row = parsed.jobs.find((r) => r.canonical_key === canonicalKey);
+      if (!row) return false;
+      if (patch.status && row.status !== patch.status) return false;
+      if (patch.status === "applied" && patch.applied_at && !row.applied_at) return false;
+      if (patch.jd_completeness && row.jd_completeness !== patch.jd_completeness) return false;
+      return true;
+    }
+
+    function isShaConflict422(errBodyText) {
+      const low = String(errBodyText || "").toLowerCase();
+      return (low.includes("sha") && (low.includes("does not match") || low.includes("wasn't supplied") || low.includes("conflict") || low.includes("mismatch")));
+    }
+
     async function syncShortlist() {
       if (!state.gh_token) {
         showStatus("Please add your GitHub PAT in Setup & Backup first.", "err");
@@ -1169,14 +1237,9 @@
       }
       showStatus(`Fetching project74.sql from ${state.repo}@${state.branch}...`, "ok");
       try {
-        const url = `https://api.github.com/repos/${state.repo}/contents/project74.sql?ref=${encodeURIComponent(state.branch)}`;
-        const resp = await fetch(url, {
-          headers: { "Authorization": `Bearer ${state.gh_token}`, "Accept": "application/vnd.github+json" }
-        });
-        if (!resp.ok) throw new Error(`GitHub HTTP ${resp.status}`);
-        const data = await resp.json();
-        state.sqlSha = data.sha;
-        state.rawSql = b64ToUtf8(data.content);
+        const fileObj = await fetchGitHubFile(state.repo, "project74.sql", state.branch, state.gh_token);
+        state.sqlSha = fileObj.sha;
+        state.rawSql = fileObj.text;
         const parsed = parseProject74Sql(state.rawSql);
         state.employers = parsed.employers;
         state.allJobsRaw = parsed.jobs;
@@ -1335,6 +1398,7 @@
       $("dScore").textContent = `${Number(j.ai_score || 0).toFixed(0)}/100`;
       $("dStatus").textContent = j.status || "open";
       $("dStatus").className = "badge " + (j.status === "applied" ? "badge-applied" : "badge-open");
+      updateReadinessBanner();
       $("dApplyLink").href = j.apply_url || "#";
 
       const matched = safeJsonArray(j.matched_skills_json);
@@ -1952,9 +2016,47 @@
       return doc;
     }
 
+    function getJobReadiness(j, pastedJdText = "") {
+      const pasted = String(pastedJdText || "").trim();
+      const rawComp = String((j && j.jd_completeness) || "unknown").toLowerCase();
+      const comp = (pasted.length >= 120 && (rawComp === "unknown" || rawComp === "snippet_only")) ? "manual_full" : rawComp;
+      const validScore = (j && j.validated_score !== null && j.validated_score !== undefined && j.validated_score !== "")
+        ? Number(j.validated_score)
+        : null;
+      const hasVerifiedUrl = Boolean(j && j.apply_url && /^https:\/\//i.test(String(j.apply_url)));
+      const docGenAllowed = (comp === "full" || comp === "manual_full");
+      const appReady = (comp === "full" && validScore !== null && validScore >= 75 && hasVerifiedUrl);
+      let label = "Unknown JD — Verify / Paste Full JD";
+      if (appReady) label = "Application-ready";
+      else if (comp === "full") label = "Full JD (Doc Gen Enabled)";
+      else if (comp === "manual_full") label = "Manual Full JD (Doc Gen Enabled)";
+      else if (comp === "snippet_only") label = "Snippet Only — Paste Full Employer JD";
+      return { completeness: comp, docGenAllowed, appReady, label, validatedScore: validScore };
+    }
+
+    function updateReadinessBanner() {
+      const j = getSelectedJob();
+      if (!j) return;
+      const rd = getJobReadiness(j, $("edFullJd") ? $("edFullJd").value : "");
+      let pill = $("dReadiness");
+      if (!pill) {
+        pill = document.createElement("span");
+        pill.id = "dReadiness";
+        pill.className = "badge";
+        $("dStatus").parentNode.appendChild(pill);
+      }
+      pill.textContent = rd.label;
+      pill.className = "badge " + (rd.appReady ? "badge-applied" : (rd.docGenAllowed ? "badge-score" : "badge-open"));
+    }
+
     function downloadResumePdf() {
       const j = getSelectedJob();
       if (!j) return;
+      const rd = getJobReadiness(j, $("edFullJd") ? $("edFullJd").value : "");
+      if (!rd.docGenAllowed) {
+        showStatus(`Document generation blocked (${rd.completeness}): paste the full employer JD in the Full Job Description box first.`, "err");
+        return;
+      }
       const doc = buildResumePdfDoc();
       const fn = resumeFilename(j);
       doc.save(fn);
@@ -1964,6 +2066,11 @@
     function previewResumePdf() {
       const j = getSelectedJob();
       if (!j) return;
+      const rd = getJobReadiness(j, $("edFullJd") ? $("edFullJd").value : "");
+      if (!rd.docGenAllowed) {
+        showStatus(`PDF preview blocked (${rd.completeness}): paste the full employer JD in the Full Job Description box first.`, "err");
+        return;
+      }
       const doc = buildResumePdfDoc();
       if (state.previewBlobUrl) URL.revokeObjectURL(state.previewBlobUrl);
       state.previewBlobUrl = doc.output("bloburl");
@@ -1984,6 +2091,11 @@
     async function downloadCoverDocx() {
       const j = getSelectedJob();
       if (!j) return;
+      const rd = getJobReadiness(j, $("edFullJd") ? $("edFullJd").value : "");
+      if (!rd.docGenAllowed) {
+        showStatus(`Cover letter generation blocked (${rd.completeness}): paste the full employer JD in the Full Job Description box first.`, "err");
+        return;
+      }
       const { Document, Packer, Paragraph, TextRun } = window.docx;
       const r = state.master_resume_json || DEFAULT_RESUME;
       const fname = firstNameOnly(r.full_name);
@@ -2075,72 +2187,99 @@
       return "'" + String(val).replace(/'/g, "''") + "'";
     }
 
-    async function updateStatusOnGitHub(j, newStatus) {
+    async function updateStatusOnGitHub(j, newStatus, extraPatch = {}) {
       if (!j || !state.gh_token) return;
+      const MAX_SYNC_RETRIES = 3;
       $("btnMarkApplied").disabled = true;
       $("btnDiscardJob").disabled = true;
-      showStatus(`Marking ${j.canonical_key} as ${newStatus} on ${state.repo}@${state.branch}...`, "ok");
+      showStatus(`Saving ${j.canonical_key} (${newStatus}) to ${state.repo}@${state.branch}...`, "ok");
       try {
         const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-        const sqlUrl = `https://api.github.com/repos/${state.repo}/contents/project74.sql?ref=${encodeURIComponent(state.branch)}`;
-        const r1 = await fetch(sqlUrl, {
-          headers: { "Authorization": `Bearer ${state.gh_token}`, "Accept": "application/vnd.github+json" }
-        });
-        if (!r1.ok) throw new Error(`GitHub fetch HTTP ${r1.status}`);
-        const f1 = await r1.json();
-        const sqlText = b64ToUtf8(f1.content);
+        const patch = Object.assign({ status: newStatus }, extraPatch);
+        if (newStatus === "applied") patch.applied_at = nowIso;
+        if (newStatus === "discarded" || newStatus === "closed") patch.terminal_at = nowIso;
 
-        const re = /^INSERT INTO jobs \(([^)]+)\) VALUES \((.*)\);$/;
-        let updated = false;
-        const newLines = sqlText.split(/\r?\n/).map((line) => {
-          const m = line.match(re);
-          if (!m) return line;
-          const cols = m[1].split(",").map((c) => c.trim());
-          const vals = parseSqlValues(m[2]);
-          const keyIdx = cols.indexOf("canonical_key");
-          if (keyIdx < 0 || vals[keyIdx] !== j.canonical_key) return line;
-          const statusIdx = cols.indexOf("status");
-          const appliedIdx = cols.indexOf("applied_at");
-          const termIdx = cols.indexOf("terminal_at");
-          if (statusIdx >= 0) vals[statusIdx] = newStatus;
-          if (newStatus === "applied" && appliedIdx >= 0) vals[appliedIdx] = nowIso;
-          if (newStatus === "discarded" && termIdx >= 0 && !vals[termIdx]) vals[termIdx] = nowIso;
-          updated = true;
-          return `INSERT INTO jobs (${cols.join(", ")}) VALUES (${vals.map(sqlLit).join(", ")});`;
-        });
-        if (!updated) throw new Error("Job row not found in project74.sql");
+        let saved = false;
+        let lastErr = null;
+        for (let attempt = 1; attempt <= MAX_SYNC_RETRIES; attempt++) {
+          const remote = await fetchGitHubFile(state.repo, "project74.sql", state.branch, state.gh_token);
+          if (verifyEditLanded(remote.text, j.canonical_key, patch)) {
+            saved = true;
+            break;
+          }
+          const applied = applyUserEditToSql(remote.text, j.canonical_key, patch);
+          if (!applied.updated) throw new Error("Job row not found in project74.sql");
 
-        const putSql = await fetch(`https://api.github.com/repos/${state.repo}/contents/project74.sql`, {
-          method: "PUT",
-          headers: { "Authorization": `Bearer ${state.gh_token}`, "Accept": "application/vnd.github+json", "Content-Type": "application/json" },
-          body: JSON.stringify({ message: `Mark ${j.canonical_key} as ${newStatus} via Prep Studio`, content: utf8ToB64(newLines.join("\n")), sha: f1.sha, branch: state.branch })
-        });
-        if (!putSql.ok) throw new Error(`GitHub update project74.sql HTTP ${putSql.status}`);
+          const ctrl = new AbortController();
+          const timer = setTimeout(() => ctrl.abort(), 20000);
+          let putSql;
+          try {
+            putSql = await fetch(`https://api.github.com/repos/${state.repo}/contents/project74.sql`, {
+              method: "PUT",
+              headers: { "Authorization": `Bearer ${state.gh_token}`, "Accept": "application/vnd.github+json", "Content-Type": "application/json" },
+              body: JSON.stringify({
+                message: `Mark ${j.canonical_key} as ${newStatus} via Prep Studio`,
+                content: utf8ToB64(applied.text),
+                sha: remote.sha,
+                branch: state.branch
+              }),
+              signal: ctrl.signal
+            });
+          } catch (netErr) {
+            clearTimeout(timer);
+            // Uncertain write (timeout / network drop): ALWAYS re-fetch and verify before retrying
+            const check = await fetchGitHubFile(state.repo, "project74.sql", state.branch, state.gh_token);
+            if (verifyEditLanded(check.text, j.canonical_key, patch)) {
+              saved = true;
+              break;
+            }
+            lastErr = new Error(`Uncertain write (${netErr.name || "network error"}) on attempt ${attempt}`);
+            if (attempt < MAX_SYNC_RETRIES) continue;
+            throw lastErr;
+          }
+          clearTimeout(timer);
+
+          if (putSql.ok) {
+            saved = true;
+            break;
+          }
+          const errBody = await putSql.text().catch(() => "");
+          if (putSql.status === 409) {
+            lastErr = new Error(`HTTP 409 SHA conflict (attempt ${attempt}/${MAX_SYNC_RETRIES})`);
+            if (attempt < MAX_SYNC_RETRIES) continue;
+            throw lastErr;
+          }
+          if (putSql.status === 422) {
+            if (isShaConflict422(errBody) && attempt < MAX_SYNC_RETRIES) {
+              lastErr = new Error(`HTTP 422 SHA mismatch (attempt ${attempt}/${MAX_SYNC_RETRIES})`);
+              continue;
+            }
+            throw new Error(`GitHub validation error (HTTP 422): ${errBody.slice(0, 200)}`);
+          }
+          throw new Error(`GitHub update project74.sql HTTP ${putSql.status}: ${errBody.slice(0, 160)}`);
+        }
+        if (!saved) throw (lastErr || new Error("Sync failed after bounded retries"));
 
         try {
-          const mdUrl = `https://api.github.com/repos/${state.repo}/contents/SHORTLIST_75_PLUS.md?ref=${encodeURIComponent(state.branch)}`;
-          const r2 = await fetch(mdUrl, { headers: { "Authorization": `Bearer ${state.gh_token}`, "Accept": "application/vnd.github+json" } });
-          if (r2.ok) {
-            const f2 = await r2.json();
-            const mdText = b64ToUtf8(f2.content);
-            const updatedMd = mdText.split(/\r?\n/).map((ln) => {
-              if (j.event_id && ln.includes(j.event_id)) {
-                return ln.replace(/`(?:open|applied|discarded|closed)`/, `\`${newStatus}\``);
-              }
-              return ln;
-            }).join("\n");
-            if (updatedMd !== mdText) {
-              await fetch(`https://api.github.com/repos/${state.repo}/contents/SHORTLIST_75_PLUS.md`, {
-                method: "PUT",
-                headers: { "Authorization": `Bearer ${state.gh_token}`, "Accept": "application/vnd.github+json", "Content-Type": "application/json" },
-                body: JSON.stringify({ message: `Update SHORTLIST_75_PLUS.md: ${j.canonical_key} ${newStatus}`, content: utf8ToB64(updatedMd), sha: f2.sha, branch: state.branch })
-              });
+          const mdObj = await fetchGitHubFile(state.repo, "SHORTLIST_75_PLUS.md", state.branch, state.gh_token);
+          const updatedMd = mdObj.text.split(/\r?\n/).map((ln) => {
+            if (j.event_id && ln.includes(j.event_id)) {
+              return ln.replace(/`(?:open|applied|discarded|closed)`/, `\`${newStatus}\``);
             }
+            return ln;
+          }).join("\n");
+          if (updatedMd !== mdObj.text) {
+            await fetch(`https://api.github.com/repos/${state.repo}/contents/SHORTLIST_75_PLUS.md`, {
+              method: "PUT",
+              headers: { "Authorization": `Bearer ${state.gh_token}`, "Accept": "application/vnd.github+json", "Content-Type": "application/json" },
+              body: JSON.stringify({ message: `Update SHORTLIST_75_PLUS.md: ${j.canonical_key} ${newStatus}`, content: utf8ToB64(updatedMd), sha: mdObj.sha, branch: state.branch })
+            });
           }
         } catch (mdErr) { console.warn("SHORTLIST_75_PLUS.md update skipped", mdErr); }
 
         j.status = newStatus;
         if (newStatus === "applied") j.applied_at = nowIso;
+        if (extraPatch.jd_completeness) j.jd_completeness = extraPatch.jd_completeness;
         renderJobList();
         renderDashboard();
         renderDailyCoverage();
@@ -2254,6 +2393,7 @@
 
     loadLocalConfig();
     $("tabManualReview").onclick = () => switchView("manual");
+    if ($("edFullJd")) $("edFullJd").addEventListener("input", updateReadinessBanner);
     if (new URLSearchParams(window.location.search).get("key")) switchView("workspace");
     else switchView("dashboard");
     if (state.gh_token) syncShortlist();
