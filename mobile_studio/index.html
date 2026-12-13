@@ -245,6 +245,8 @@
       <div class="view-tabs">
         <button id="tabDashboard" class="btn-tab active">Dashboard Overview</button>
         <button id="tabManualReview" class="btn-tab">Manual Review (65–74) <span id="manualBadge" class="badge badge-age" style="margin-left:4px;">0</span></button>
+        <button id="tabOnHold" class="btn-tab">On Hold <span id="onHoldBadge" class="badge badge-age" style="margin-left:4px;">0</span></button>
+        <button id="tabExpired" class="btn-tab">Expired <span id="expiredBadge" class="badge badge-age" style="margin-left:4px;">0</span></button>
         <button id="tabWorkspace" class="btn-tab">Prep Workspace</button>
       </div>
     </div>
@@ -350,6 +352,32 @@
     </div>
     <div id="manualReviewTiles" class="tile-grid">
       <div class="card"><p class="muted" style="margin:0;">No 65–74 manual review roles synced yet.</p></div>
+    </div>
+  </section>
+
+  <!-- VIEW 1C: ON HOLD / APPLY LATER -->
+  <section id="viewOnHold" class="dash-wrap" style="display:none;">
+    <div class="card">
+      <div class="filter-row" style="margin-bottom:4px;">
+        <h2 style="margin:0;">On Hold / Apply Later</h2>
+        <span class="muted">Saved for later review — full tailoring, Company Intel, Mark Applied, Discard, or Move to Active</span>
+      </div>
+    </div>
+    <div id="onHoldTiles" class="tile-grid">
+      <div class="card"><p class="muted" style="margin:0;">No jobs currently On Hold.</p></div>
+    </div>
+  </section>
+
+  <!-- VIEW 1D: EXPIRED JOBS (SECONDARY ARCHIVE) -->
+  <section id="viewExpired" class="dash-wrap" style="display:none;">
+    <div class="card">
+      <div class="filter-row" style="margin-bottom:4px;">
+        <h2 style="margin:0;">Expired Postings (Auto-Archived)</h2>
+        <span class="muted">Closed/stale postings moved out of active tabs while preserving deduplication history</span>
+      </div>
+    </div>
+    <div id="expiredTiles" class="tile-grid">
+      <div class="card"><p class="muted" style="margin:0;">No expired postings.</p></div>
     </div>
   </section>
 
@@ -532,6 +560,43 @@
     </aside>
   </div>
 
+  <!-- Company Intel Modal -->
+  <div id="intelModal" class="modal-backdrop">
+    <div class="modal" style="width:min(640px,96vw);">
+      <div class="drawer-hdr">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+          <h2 id="intelCompanyName" style="margin:0;">Company Intel</h2>
+          <span id="intelTypeBadge" class="badge badge-score">Unknown</span>
+        </div>
+        <button id="btnCloseIntel">Close</button>
+      </div>
+      <div class="tile-meta" style="gap:12px;">
+        <span><strong>Established:</strong> <span id="intelEstYear">Unknown</span></span>
+        <span><strong>Employees:</strong> <span id="intelEmpCount">Unknown</span></span>
+        <span><strong>Review:</strong> <span id="intelRating">Unverified</span></span>
+      </div>
+      <div class="subcard" style="margin-top:4px;">
+        <h3>Work-Life Balance</h3>
+        <p id="intelWlb" class="muted" style="margin:0;">Unverified — check AmbitionBox/Glassdoor</p>
+      </div>
+      <div class="subcard" style="margin-top:4px;">
+        <h3>What the Company Does</h3>
+        <p id="intelSummary" class="muted" style="margin:0;">No cached overview yet.</p>
+      </div>
+      <div class="subcard" style="margin-top:4px;">
+        <h3>About the Role</h3>
+        <p id="intelRoleOneLiner" class="muted" style="margin:0;">—</p>
+      </div>
+      <div class="actions-row" style="margin-top:6px;">
+        <a id="lnkAmbitionBox" class="btn" target="_blank" rel="noopener noreferrer">AmbitionBox ↗</a>
+        <a id="lnkGlassdoor" class="btn" target="_blank" rel="noopener noreferrer">Glassdoor ↗</a>
+        <a id="lnkLinkedInCo" class="btn" target="_blank" rel="noopener noreferrer">LinkedIn ↗</a>
+        <button id="btnFetchIntelNow" class="btn-primary">Fetch Intel Now</button>
+      </div>
+      <div id="intelSourceNote" class="muted" style="font-size:0.76rem;"></div>
+    </div>
+  </div>
+
   <!-- Paste AI JSON Reply Modal ($0 ChatGPT / Claude mode) -->
   <div id="pasteModal" class="modal-backdrop">
     <div class="modal" style="width:min(700px,96vw);">
@@ -622,8 +687,12 @@
       standard_answers_json: DEFAULT_ANSWERS,
       jobs: [],
       manualReviewJobs: [],
+      onHoldJobs: [],
+      expiredJobs: [],
       allJobsRaw: [],
       employers: {},
+      companyProfiles: {},
+      intelModalJob: null,
       selectedKey: null,
       activeView: "dashboard",
       activeGapFilter: "",
@@ -885,6 +954,7 @@
     function parseProject74Sql(sqlText) {
       const jobs = [];
       const employers = {};
+      const companyProfiles = {};
       const re = /^INSERT INTO (\w+) \(([^)]+)\) VALUES \((.*)\);$/;
       for (const line of sqlText.split(/\r?\n/)) {
         const m = line.match(re);
@@ -896,8 +966,9 @@
         cols.forEach((c, idx) => { obj[c] = idx < vals.length ? vals[idx] : null; });
         if (table === "jobs") jobs.push(obj);
         else if (table === "employers") employers[obj.company_slug] = obj;
+        else if (table === "company_profiles") companyProfiles[obj.company_key] = obj;
       }
-      return { jobs, employers };
+      return { jobs, employers, companyProfiles };
     }
 
     function safeJsonArray(str) {
@@ -915,13 +986,195 @@
       state.activeView = view;
       const isDash = view === "dashboard";
       const isManual = view === "manual";
+      const isHold = view === "on_hold";
+      const isExp = view === "expired";
       const isWork = view === "workspace";
       $("viewDashboard").style.display = isDash ? "flex" : "none";
       $("viewManualReview").style.display = isManual ? "flex" : "none";
+      $("viewOnHold").style.display = isHold ? "flex" : "none";
+      $("viewExpired").style.display = isExp ? "flex" : "none";
       $("viewWorkspace").style.display = isWork ? "grid" : "none";
       $("tabDashboard").className = "btn-tab" + (isDash ? " active" : "");
       $("tabManualReview").className = "btn-tab" + (isManual ? " active" : "");
+      $("tabOnHold").className = "btn-tab" + (isHold ? " active" : "");
+      $("tabExpired").className = "btn-tab" + (isExp ? " active" : "");
       $("tabWorkspace").className = "btn-tab" + (isWork ? " active" : "");
+    }
+
+    const INTEL_CACHE_KEY = "project74_company_intel_cache_v1";
+    function loadIntelCache() {
+      try { return JSON.parse(localStorage.getItem(INTEL_CACHE_KEY) || "{}"); } catch { return {}; }
+    }
+    function saveIntelCacheEntry(key, prof) {
+      const c = loadIntelCache();
+      c[key] = prof;
+      localStorage.setItem(INTEL_CACHE_KEY, JSON.stringify(c));
+      state.companyProfiles[key] = prof;
+    }
+
+    function openCompanyIntelModal(j) {
+      if (!j) return;
+      state.intelModalJob = j;
+      const key = String(j.company_slug || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+      const emp = state.employers[j.company_slug] || {};
+      const coName = emp.company_name || j.company_slug || "Company";
+      const cached = state.companyProfiles[key] || loadIntelCache()[key] || null;
+      $("intelCompanyName").textContent = (cached && cached.company_name) || coName;
+      $("intelTypeBadge").textContent = (cached && cached.company_type) || "Unknown";
+      $("intelEstYear").textContent = (cached && cached.established_year) || "Unknown";
+      $("intelEmpCount").textContent = (cached && cached.employee_count) || "Unknown";
+      $("intelRating").textContent = (cached && cached.review_rating) || "Unverified";
+      $("intelWlb").textContent = (cached && cached.work_life_balance) || "Unverified — check AmbitionBox/Glassdoor";
+      $("intelSummary").textContent = (cached && cached.company_summary) || "No cached company profile yet. Click Fetch Intel Now or check live links below.";
+      $("intelRoleOneLiner").textContent = j.role_one_liner || (j.title ? `${j.title} (${j.location || "India"})` : "—");
+      $("intelSourceNote").textContent = cached ? `Source: ${cached.intel_source || "cached"} · Updated: ${cached.updated_at || "—"}` : "Not yet cached in project74.sql";
+      const q = encodeURIComponent(coName);
+      $("lnkAmbitionBox").href = `https://www.ambitionbox.com/overview/${encodeURIComponent(coName.toLowerCase().replace(/[^a-z0-9]+/g, "-"))}-overview`;
+      $("lnkGlassdoor").href = `https://www.glassdoor.co.in/Search/results.htm?keyword=${q}`;
+      $("lnkLinkedInCo").href = `https://www.linkedin.com/search/results/companies/?keywords=${q}`;
+      $("intelModal").classList.add("open");
+    }
+
+    async function fetchCompanyIntelInBrowser() {
+      const j = state.intelModalJob;
+      if (!j) return;
+      const key = String(j.company_slug || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+      const emp = state.employers[j.company_slug] || {};
+      const coName = emp.company_name || j.company_slug || "Company";
+      $("btnFetchIntelNow").disabled = true;
+      $("intelSourceNote").textContent = "Fetching Wikipedia summary & synthesizing intel...";
+      try {
+        let wikiExtract = "";
+        try {
+          const clean = coName.replace(/\b(private limited|pvt\.?\s*ltd\.?|limited|ltd\.?|inc\.?|llc|corp\.?|india)\b/gi, "").trim();
+          const wr = await fetch(`https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(clean.replace(/\s+/g, "_"))}`);
+          if (wr.ok) {
+            const wd = await wr.json();
+            if (wd.type === "standard" && wd.extract) wikiExtract = wd.extract.slice(0, 1200);
+          }
+        } catch {}
+
+        let prof = {
+          company_key: key,
+          company_name: coName,
+          company_type: "Unknown",
+          established_year: "Unknown",
+          employee_count: "Unknown",
+          review_rating: "Unverified",
+          work_life_balance: "Unverified — check AmbitionBox/Glassdoor",
+          company_summary: wikiExtract ? (wikiExtract.split(". ")[0] + ".") : "Limited public profile; verify via AmbitionBox, Glassdoor, or LinkedIn.",
+          intel_source: wikiExtract ? "wikipedia+ai" : "unverified",
+          updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+        };
+
+        if (state.gemini_key) {
+          const prompt = `Factual company research assistant. Never fabricate facts for obscure firms.\nCOMPANY: ${coName}\nWIKIPEDIA: ${wikiExtract || "None"}\nReturn strict JSON ONLY with keys: company_type (MNC|GCC|Startup|Indian Enterprise|Staffing / Consultancy|Unknown), established_year, employee_count, review_rating (~X.X/5 (est.) ONLY for well-known employers else "Unverified"), work_life_balance (1 line or "Unverified — check AmbitionBox/Glassdoor"), company_summary (1-2 sentences).`;
+          const gr = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-goog-api-key": state.gemini_key },
+            body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json" } })
+          });
+          if (gr.ok) {
+            const gd = await gr.json();
+            const txt = (((gd.candidates || [])[0] || {}).content?.parts || []).map((p) => p.text || "").join("").trim().replace(/^```(?:json)?\s*|\s*```$/gi, "");
+            const parsed = JSON.parse(txt);
+            prof = Object.assign(prof, parsed, {
+              company_key: key,
+              company_name: coName,
+              intel_source: wikiExtract ? "wikipedia+ai" : ((String(parsed.review_rating || "").toLowerCase().includes("unverified")) ? "unverified" : "ai_estimate"),
+              updated_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z")
+            });
+          }
+        }
+        saveIntelCacheEntry(key, prof);
+        openCompanyIntelModal(j);
+        showStatus(`Cached Company Intel for ${coName} locally.`, "ok");
+      } catch (e) {
+        $("intelSourceNote").textContent = "Fetch failed: " + e.message;
+      } finally {
+        $("btnFetchIntelNow").disabled = false;
+      }
+    }
+
+    function renderOnHold() {
+      const badge = $("onHoldBadge");
+      if (badge) badge.textContent = String(state.onHoldJobs.length);
+      const wrap = $("onHoldTiles");
+      if (!wrap) return;
+      wrap.innerHTML = "";
+      if (!state.onHoldJobs.length) {
+        wrap.innerHTML = `<div class="card"><p class="muted" style="margin:0;">No jobs currently On Hold.</p></div>`;
+        return;
+      }
+      for (const j of state.onHoldJobs) {
+        const isExp = Number(j.is_expired) === 1;
+        const tile = document.createElement("div");
+        tile.className = "tile";
+        tile.innerHTML = `
+          <div class="job-top">
+            <div>
+              <strong>${escapeHtml(j.title || j.requisition_id || j.canonical_key)}</strong>
+              <div class="muted">${escapeHtml(j.company_slug)} · ${escapeHtml(j.location || "—")}</div>
+            </div>
+            <span class="badge badge-score">${Number(j.ai_score || 0).toFixed(0)}/100</span>
+          </div>
+          <div class="tile-meta">
+            <span class="badge badge-open">on_hold</span>
+            ${isExp ? `<span class="badge badge-discarded">Expired (${escapeHtml(j.expired_reason || "closed")})</span>` : `<span class="badge badge-age">${escapeHtml(relativeAgeLabel(j.posted_date))}</span>`}
+          </div>
+          ${j.role_one_liner ? `<div class="muted">${escapeHtml(j.role_one_liner)}</div>` : ""}
+          <div class="actions-row" style="margin-top:auto;">
+            <button class="btn-primary act-prep">Open in Prep</button>
+            <button class="act-intel">Company Intel</button>
+            <button class="btn-green act-apply">Mark Applied</button>
+            <button class="act-active">Move to Active</button>
+            <button class="btn-red act-discard">Discard</button>
+          </div>
+        `;
+        tile.querySelector(".act-prep").onclick = () => { if (!state.jobs.some((x) => x.canonical_key === j.canonical_key)) state.jobs.push(j); selectJob(j.canonical_key); switchView("workspace"); };
+        tile.querySelector(".act-intel").onclick = () => openCompanyIntelModal(j);
+        tile.querySelector(".act-apply").onclick = () => updateStatusOnGitHub(j, "applied");
+        tile.querySelector(".act-active").onclick = () => updateStatusOnGitHub(j, "open");
+        tile.querySelector(".act-discard").onclick = () => updateStatusOnGitHub(j, "discarded");
+        wrap.appendChild(tile);
+      }
+    }
+
+    function renderExpired() {
+      const badge = $("expiredBadge");
+      if (badge) badge.textContent = String(state.expiredJobs.length);
+      const wrap = $("expiredTiles");
+      if (!wrap) return;
+      wrap.innerHTML = "";
+      if (!state.expiredJobs.length) {
+        wrap.innerHTML = `<div class="card"><p class="muted" style="margin:0;">No expired open postings.</p></div>`;
+        return;
+      }
+      for (const j of state.expiredJobs) {
+        const tile = document.createElement("div");
+        tile.className = "tile";
+        tile.innerHTML = `
+          <div class="job-top">
+            <div>
+              <strong>${escapeHtml(j.title || j.requisition_id || j.canonical_key)}</strong>
+              <div class="muted">${escapeHtml(j.company_slug)} · ${escapeHtml(j.location || "—")}</div>
+            </div>
+            <span class="badge badge-discarded">Expired</span>
+          </div>
+          <div class="tile-meta">
+            <span class="badge badge-age">Reason: ${escapeHtml(j.expired_reason || "expired")}</span>
+            <span class="badge badge-age">Expired: ${escapeHtml(formatIstTimestamp(j.expired_at))}</span>
+            ${j.ai_score !== null ? `<span class="badge badge-score">${Number(j.ai_score).toFixed(0)}/100</span>` : ""}
+          </div>
+          <div class="actions-row" style="margin-top:auto;">
+            <button class="act-intel">Company Intel</button>
+            <button class="btn-red act-discard">Discard</button>
+          </div>
+        `;
+        tile.querySelector(".act-intel").onclick = () => openCompanyIntelModal(j);
+        tile.querySelector(".act-discard").onclick = () => updateStatusOnGitHub(j, "discarded");
+        wrap.appendChild(tile);
+      }
     }
 
     function renderDailyCoverage() {
@@ -990,6 +1243,8 @@
           <div class="muted"><strong>Gaps:</strong> ${escapeHtml(gaps.slice(0, 4).join(", ") || "None")}</div>
           <div class="actions-row" style="margin-top:auto;">
             <button class="btn-primary btn-m-open">Open in Prep</button>
+            <button class="btn-m-intel">Company Intel</button>
+            <button class="btn-amber btn-m-hold">Hold / Later</button>
             <button class="btn-red btn-m-discard">Discard</button>
           </div>
         `;
@@ -998,6 +1253,8 @@
           selectJob(j.canonical_key);
           switchView("workspace");
         };
+        tile.querySelector(".btn-m-intel").onclick = () => openCompanyIntelModal(j);
+        tile.querySelector(".btn-m-hold").onclick = () => updateStatusOnGitHub(j, "on_hold");
         tile.querySelector(".btn-m-discard").onclick = () => updateStatusOnGitHub(j, "discarded");
         wrap.appendChild(tile);
       }
@@ -1091,7 +1348,8 @@
 
       let filtered = all.filter((j) => {
         const st = j.status || "open";
-        if (fStatus === "open" && st !== "open") return false;
+        const isExp = Number(j.is_expired) === 1;
+        if (fStatus === "open" && (st !== "open" || isExp)) return false;
         if (fStatus === "applied" && st !== "applied") return false;
         if (fStatus === "discarded" && st !== "discarded") return false;
         if (fComp !== "all" && j.company_slug !== fComp) return false;
@@ -1150,11 +1408,15 @@
           ${gaps.length ? `<div class="chips">${gaps.map((g) => `<span class="chip chip-gap">Gap: ${escapeHtml(g)}</span>`).join("")}</div>` : ""}
           <div class="actions-row" style="margin-top:auto; padding-top:6px;">
             <button class="btn-primary act-prep">Open in Prep</button>
+            <button class="act-intel">Company Intel</button>
+            <button class="btn-amber act-hold" ${st === "on_hold" ? "disabled" : ""}>Hold / Later</button>
             <button class="btn-green act-apply" ${st === "applied" ? "disabled" : ""}>Mark Applied</button>
             <button class="btn-red act-discard" ${st === "discarded" ? "disabled" : ""}>Discard</button>
           </div>
         `;
         tile.querySelector(".act-prep").onclick = () => { selectJob(j.canonical_key); switchView("workspace"); };
+        tile.querySelector(".act-intel").onclick = () => openCompanyIntelModal(j);
+        tile.querySelector(".act-hold").onclick = () => updateStatusOnGitHub(j, "on_hold");
         tile.querySelector(".act-apply").onclick = () => updateStatusOnGitHub(j, "applied");
         tile.querySelector(".act-discard").onclick = () => updateStatusOnGitHub(j, "discarded");
         container.appendChild(tile);
@@ -1242,17 +1504,27 @@
         state.rawSql = fileObj.text;
         const parsed = parseProject74Sql(state.rawSql);
         state.employers = parsed.employers;
+        state.companyProfiles = Object.assign({}, loadIntelCache(), parsed.companyProfiles || {});
         state.allJobsRaw = parsed.jobs;
         state.jobs = parsed.jobs
           .filter((j) => (j.ai_score !== null && Number(j.ai_score) >= 75) || j.alert_status === "shortlisted")
           .sort((a, b) => (Number(b.ai_score || 0) - Number(a.ai_score || 0)) || String(b.first_seen || "").localeCompare(String(a.first_seen || "")));
         state.manualReviewJobs = parsed.jobs
-          .filter((j) => (j.ai_score !== null && Number(j.ai_score) >= 65 && Number(j.ai_score) < 75) || j.alert_status === "manual_review")
+          .filter((j) => ((j.ai_score !== null && Number(j.ai_score) >= 65 && Number(j.ai_score) < 75) || j.alert_status === "manual_review")
+            && (j.status || "open") === "open" && Number(j.is_expired) !== 1)
           .sort((a, b) => (Number(b.ai_score || 0) - Number(a.ai_score || 0)) || String(b.first_seen || "").localeCompare(String(a.first_seen || "")));
+        state.onHoldJobs = parsed.jobs
+          .filter((j) => (j.status || "open") === "on_hold")
+          .sort((a, b) => (Number(b.ai_score || 0) - Number(a.ai_score || 0)) || String(b.first_seen || "").localeCompare(String(a.first_seen || "")));
+        state.expiredJobs = parsed.jobs
+          .filter((j) => (j.status || "open") === "open" && Number(j.is_expired) === 1 && (j.ai_score === null || Number(j.ai_score) >= 65))
+          .sort((a, b) => String(b.expired_at || "").localeCompare(String(a.expired_at || "")));
         renderJobList();
         renderDashboard();
         renderDailyCoverage();
         renderManualReview();
+        renderOnHold();
+        renderExpired();
         const urlKey = new URLSearchParams(window.location.search).get("key");
         if (urlKey && state.jobs.some((j) => j.canonical_key === urlKey)) {
           selectJob(urlKey);
@@ -2280,10 +2552,15 @@
         j.status = newStatus;
         if (newStatus === "applied") j.applied_at = nowIso;
         if (extraPatch.jd_completeness) j.jd_completeness = extraPatch.jd_completeness;
+        state.onHoldJobs = state.allJobsRaw.filter((x) => (x.status || "open") === "on_hold");
+        state.manualReviewJobs = state.allJobsRaw.filter((x) => ((x.ai_score !== null && Number(x.ai_score) >= 65 && Number(x.ai_score) < 75) || x.alert_status === "manual_review") && (x.status || "open") === "open" && Number(x.is_expired) !== 1);
+        state.expiredJobs = state.allJobsRaw.filter((x) => (x.status || "open") === "open" && Number(x.is_expired) === 1 && (x.ai_score === null || Number(x.ai_score) >= 65));
         renderJobList();
         renderDashboard();
         renderDailyCoverage();
         renderManualReview();
+        renderOnHold();
+        renderExpired();
         if (state.selectedKey === j.canonical_key) {
           $("dStatus").textContent = newStatus;
           $("dStatus").className = "badge " + (newStatus === "applied" ? "badge-applied" : (newStatus === "discarded" ? "badge-discarded" : "badge-open"));
@@ -2393,6 +2670,11 @@
 
     loadLocalConfig();
     $("tabManualReview").onclick = () => switchView("manual");
+    $("tabOnHold").onclick = () => switchView("on_hold");
+    $("tabExpired").onclick = () => switchView("expired");
+    $("btnCloseIntel").onclick = () => $("intelModal").classList.remove("open");
+    $("intelModal").onclick = (e) => { if (e.target === $("intelModal")) $("intelModal").classList.remove("open"); };
+    $("btnFetchIntelNow").onclick = fetchCompanyIntelInBrowser;
     if ($("edFullJd")) $("edFullJd").addEventListener("input", updateReadinessBanner);
     if (new URLSearchParams(window.location.search).get("key")) switchView("workspace");
     else switchView("dashboard");

@@ -14,9 +14,11 @@ from datetime import datetime, timezone
 
 from connectors import get_collector as get_ats_collector
 from connectors import broad_market as ch_a_broad
+from connectors import company_intel as ci
 from connectors import feed_fallback as ch_c_fallback
 from connectors import serpapi_google_jobs as ch_serpapi
 from scripts import db_manager as dbm
+from scripts import expiration_engine as exp_eng
 from scripts import scorer as sc
 from scripts import state_manager as sm
 from scripts import normalize_and_gate as ng
@@ -166,7 +168,8 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
         db_path=None, sql_path=None, md_path=None, run_id=None,
         scorer=None, candidate_profile=None, max_min_experience_years=None, batch=None,
         enable_broad_market=False, enable_fallback=False, broad_fetcher=None, fallback_fetcher=None,
-        enable_serpapi=False, force_serpapi=False, serpapi_fetcher=None):
+        enable_serpapi=False, force_serpapi=False, serpapi_fetcher=None,
+        enable_company_intel=False, enable_url_liveness=False):
     collectors = collectors or COLLECTORS
     custom_verify = verify
     use_db = db_path is not None
@@ -305,10 +308,13 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
                 "status": "SCAN_INCOMPLETE", "jobs_seen": 0, "errors": [type(exc).__name__]
             }
 
+    seen_keys_by_employer = {}
     for emp, raw in unified_items:
         rec = ng.classify(ng.normalize_job(raw, emp, rules, now), rules, now,
                           max_min_experience_years=exp_cap)
         src_channel = raw.get("source_channel") or "channel_b_direct"
+        if src_channel == "channel_b_direct":
+            seen_keys_by_employer.setdefault(rec["company_slug"], set()).add(rec["canonical_key"])
         rec["source_channel"] = src_channel
         jd_comp = raw.get("jd_completeness") or dbm.classify_jd_completeness(
             source_channel=src_channel,
@@ -327,6 +333,8 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
             "jd_completeness": jd_comp,
         }
         existing = state["jobs"].get(rec["canonical_key"])
+        if existing:
+            exp_eng.mark_reappeared_if_expired(existing)
         needs_rescore = (scorer is not None and existing is not None
                          and existing["fingerprint"] == rec["fingerprint"]
                          and existing.get("alert_status") == "pending_score"
@@ -371,6 +379,17 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
                 rec["matched_skills"] = score_outcome.get("matched_skills") or []
                 rec["skill_gaps"] = score_outcome.get("skill_gaps") or []
                 rec["rationale"] = score_outcome.get("rationale") or ""
+                if score_outcome.get("role_one_liner"):
+                    rec["role_one_liner"] = score_outcome["role_one_liner"]
+                # Enrich company_profiles ONLY for jobs scoring >= 65 (cached 90 days)
+                if use_db and score_outcome["score"] >= 65:
+                    ckey = ci.normalize_company_key(rec["company_slug"])
+                    prof = dbm.get_company_profile(db_path, ckey)
+                    if enable_company_intel and not dbm.is_company_profile_fresh(db_path, ckey, max_age_days=90, now_utc=now):
+                        prof = ci.enrich_company_profile(ckey, rec["company_name"], now_utc=now)
+                        dbm.upsert_company_profile(db_path, prof)
+                    if prof:
+                        rec["company_intel_line"] = ci.format_telegram_intel_line(prof)
 
         if needs_rescore:
             action = "updated"
@@ -395,6 +414,8 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
                 e["ai_score"] = score_val
                 e["score_tier"] = tier
                 e["jd_completeness"] = jd_comp
+                if rec.get("role_one_liner"):
+                    e["role_one_liner"] = rec["role_one_liner"]
                 if jd_comp in ("full", "manual_full"):
                     e["validated_score"] = score_val
                 elif jd_comp == "snippet_only":
@@ -422,6 +443,11 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
         summary[key] += 1
 
     sm.prune(state, now)
+    # ---- Safe Job Expiration Engine (never deletes dedup history)
+    exp_eng.apply_direct_ats_expiration(state["jobs"], health["employers"], seen_keys_by_employer, now)
+    exp_eng.apply_broad_market_ttl(state["jobs"], now)
+    if enable_url_liveness:
+        exp_eng.run_65_plus_url_liveness(state["jobs"], now)
     # sweep unsent queue under the current location rules (items may not reappear in a narrowed scan;
     # queued items were India-confirmed when queued, so re-test the stored location text only)
     for e in state["jobs"].values():
@@ -548,7 +574,8 @@ def main(argv=None):
         db_path=db_path, sql_path=sql_path, md_path=md_path, run_id=run_id,
         scorer=gemini_scorer, candidate_profile=profile, batch=args.batch,
         enable_broad_market=en_broad, enable_fallback=en_fb,
-        enable_serpapi=en_serp, force_serpapi=force_serp)
+        enable_serpapi=en_serp, force_serpapi=force_serp,
+        enable_company_intel=True, enable_url_liveness=True)
     print(json.dumps(summary))
     return 1 if summary["alerts_aborted"] else 0
 

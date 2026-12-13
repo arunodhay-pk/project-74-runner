@@ -63,6 +63,8 @@ def format_message(payload, first_seen=None):
             f"Company: {_esc(_trunc(payload.get('company_name'), t_co))}",
             f"Location: {_esc(_trunc(payload.get('location'), t_loc))}",
         ]
+        if payload.get("company_intel_line"):
+            lines.append(_esc(_trunc(payload["company_intel_line"], 140)))
         if payload.get("ai_score") is not None:
             sc_val = float(payload["ai_score"])
             tier_tag = " [HIGH PRIORITY]" if sc_val >= 85 else (" [BORDERLINE]" if 75 <= sc_val < 77 else "")

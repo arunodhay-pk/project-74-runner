@@ -127,6 +127,10 @@ def make_payload(rec):
         p["skill_gaps"] = rec.get("skill_gaps") or []
         if rec.get("rationale"):
             p["rationale"] = rec["rationale"]
+        if rec.get("role_one_liner"):
+            p["role_one_liner"] = rec["role_one_liner"]
+    if rec.get("company_intel_line"):
+        p["company_intel_line"] = rec["company_intel_line"]
     return p
 
 

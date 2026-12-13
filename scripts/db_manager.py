@@ -69,7 +69,25 @@ CREATE TABLE IF NOT EXISTS jobs (
     score_tier TEXT,
     preliminary_score REAL,
     validated_score REAL,
-    jd_completeness TEXT NOT NULL DEFAULT 'unknown'
+    jd_completeness TEXT NOT NULL DEFAULT 'unknown',
+    role_one_liner TEXT,
+    is_expired INTEGER NOT NULL DEFAULT 0,
+    expired_at TEXT,
+    expired_reason TEXT,
+    missed_scans INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS company_profiles (
+    company_key TEXT PRIMARY KEY,
+    company_name TEXT NOT NULL,
+    company_type TEXT NOT NULL DEFAULT 'Unknown',
+    established_year TEXT,
+    employee_count TEXT,
+    review_rating TEXT,
+    work_life_balance TEXT,
+    company_summary TEXT,
+    intel_source TEXT NOT NULL DEFAULT 'unverified',
+    updated_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS scan_health (
@@ -99,6 +117,12 @@ TABLE_COLUMNS = {
         "failed_attempts", "dlq_retry_count", "next_retry_at", "notification_payload_json",
         "applied_at", "source_channel", "score_tier",
         "preliminary_score", "validated_score", "jd_completeness",
+        "role_one_liner", "is_expired", "expired_at", "expired_reason", "missed_scans",
+    ),
+    "company_profiles": (
+        "company_key", "company_name", "company_type", "established_year",
+        "employee_count", "review_rating", "work_life_balance", "company_summary",
+        "intel_source", "updated_at",
     ),
     "scan_health": (
         "id", "run_id", "company_slug", "status", "jobs_seen", "error_detail", "checked_at",
@@ -134,6 +158,30 @@ def _ensure_migrations(conn):
         conn.execute("ALTER TABLE jobs ADD COLUMN validated_score REAL")
     if "jd_completeness" not in job_cols:
         conn.execute("ALTER TABLE jobs ADD COLUMN jd_completeness TEXT NOT NULL DEFAULT 'unknown'")
+    if "role_one_liner" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN role_one_liner TEXT")
+    if "is_expired" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN is_expired INTEGER NOT NULL DEFAULT 0")
+    if "expired_at" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN expired_at TEXT")
+    if "expired_reason" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN expired_reason TEXT")
+    if "missed_scans" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN missed_scans INTEGER NOT NULL DEFAULT 0")
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS company_profiles (
+               company_key TEXT PRIMARY KEY,
+               company_name TEXT NOT NULL,
+               company_type TEXT NOT NULL DEFAULT 'Unknown',
+               established_year TEXT,
+               employee_count TEXT,
+               review_rating TEXT,
+               work_life_balance TEXT,
+               company_summary TEXT,
+               intel_source TEXT NOT NULL DEFAULT 'unverified',
+               updated_at TEXT NOT NULL
+           )"""
+    )
 
     emp_cols = {r[1] for r in conn.execute("PRAGMA table_info(employers)").fetchall()}
     if "scan_batch" not in emp_cols:
@@ -224,7 +272,12 @@ def export_db_to_sql(db_path, sql_path):
         SCHEMA_SQL.strip(),
     ]
     with _connect(db_path) as conn:
-        for table, order_col in (("employers", "company_slug"), ("jobs", "canonical_key"), ("scan_health", "id")):
+        for table, order_col in (
+            ("employers", "company_slug"),
+            ("company_profiles", "company_key"),
+            ("jobs", "canonical_key"),
+            ("scan_health", "id"),
+        ):
             cols = TABLE_COLUMNS[table]
             col_list = ", ".join(cols)
             rows = conn.execute(f"SELECT {col_list} FROM {table} ORDER BY {order_col} ASC").fetchall()
@@ -391,6 +444,11 @@ def load_state_dict(db_path):
             "preliminary_score": r["preliminary_score"] if "preliminary_score" in r.keys() else None,
             "validated_score": r["validated_score"] if "validated_score" in r.keys() else None,
             "jd_completeness": r["jd_completeness"] if "jd_completeness" in r.keys() else "unknown",
+            "role_one_liner": r["role_one_liner"] if "role_one_liner" in r.keys() else None,
+            "is_expired": int(r["is_expired"]) if "is_expired" in r.keys() and r["is_expired"] is not None else 0,
+            "expired_at": r["expired_at"] if "expired_at" in r.keys() else None,
+            "expired_reason": r["expired_reason"] if "expired_reason" in r.keys() else None,
+            "missed_scans": int(r["missed_scans"]) if "missed_scans" in r.keys() and r["missed_scans"] is not None else 0,
         }
     return {"schema_version": "1.0", "jobs": jobs}
 
@@ -425,6 +483,11 @@ def save_state_dict(db_path, state, metadata_by_key=None):
             preliminary_score = e.get("preliminary_score") if e.get("preliminary_score") is not None else prev.get("preliminary_score")
             validated_score = e.get("validated_score") if e.get("validated_score") is not None else prev.get("validated_score")
             jd_completeness = e.get("jd_completeness") or meta.get("jd_completeness") or prev.get("jd_completeness") or "unknown"
+            role_one_liner = e.get("role_one_liner") or meta.get("role_one_liner") or prev.get("role_one_liner")
+            is_expired = int(e["is_expired"]) if "is_expired" in e and e["is_expired"] is not None else int(prev.get("is_expired") or 0)
+            expired_at = e["expired_at"] if "expired_at" in e else prev.get("expired_at")
+            expired_reason = e["expired_reason"] if "expired_reason" in e else prev.get("expired_reason")
+            missed_scans = int(e["missed_scans"]) if "missed_scans" in e and e["missed_scans"] is not None else int(prev.get("missed_scans") or 0)
             conn.execute(
                 """INSERT OR REPLACE INTO jobs (
                        canonical_key, company_slug, requisition_id, title, location,
@@ -434,8 +497,9 @@ def save_state_dict(db_path, state, metadata_by_key=None):
                        first_seen, fingerprint_first_seen, last_seen, terminal_at,
                        failed_attempts, dlq_retry_count, next_retry_at, notification_payload_json,
                        applied_at, source_channel, score_tier,
-                       preliminary_score, validated_score, jd_completeness
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       preliminary_score, validated_score, jd_completeness,
+                       role_one_liner, is_expired, expired_at, expired_reason, missed_scans
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     k,
                     company_slug,
@@ -468,6 +532,11 @@ def save_state_dict(db_path, state, metadata_by_key=None):
                     preliminary_score,
                     validated_score,
                     jd_completeness,
+                    role_one_liner,
+                    is_expired,
+                    expired_at,
+                    expired_reason,
+                    missed_scans,
                 ),
             )
 
@@ -530,7 +599,7 @@ def record_scan_health(db_path, run_id, health_dict, checked_at):
 
 
 # ------------------------------------------------------------------ transactional concurrency merge
-_USER_TERMINAL_STATUSES = ("applied", "discarded", "closed")
+_USER_TERMINAL_STATUSES = ("on_hold", "applied", "discarded", "closed")
 USER_OWNED_JOB_FIELDS = ("status", "applied_at", "terminal_at")
 
 
@@ -599,7 +668,27 @@ def merge_sql_state(remote_sql_path, local_db_path, out_sql_path):
                     tuple(d[c] for c in job_cols),
                 )
 
-            # 3. Append new scan_health rows (dedup by run_id + company_slug + checked_at)
+            # 3. Merge company_profiles (runner owns company_profiles; newer updated_at wins)
+            cp_cols = TABLE_COLUMNS["company_profiles"]
+            cp_list = ", ".join(cp_cols)
+            cp_ph = ", ".join("?" for _ in cp_cols)
+            for r in lconn.execute(f"SELECT {cp_list} FROM company_profiles").fetchall():
+                mconn.execute(
+                    f"""INSERT INTO company_profiles ({cp_list}) VALUES ({cp_ph})
+                        ON CONFLICT(company_key) DO UPDATE SET
+                            company_name = excluded.company_name,
+                            company_type = excluded.company_type,
+                            established_year = COALESCE(excluded.established_year, company_profiles.established_year),
+                            employee_count = COALESCE(excluded.employee_count, company_profiles.employee_count),
+                            review_rating = COALESCE(excluded.review_rating, company_profiles.review_rating),
+                            work_life_balance = COALESCE(excluded.work_life_balance, company_profiles.work_life_balance),
+                            company_summary = COALESCE(excluded.company_summary, company_profiles.company_summary),
+                            intel_source = excluded.intel_source,
+                            updated_at = excluded.updated_at""",
+                    tuple(r[c] for c in cp_cols),
+                )
+
+            # 4. Append new scan_health rows (dedup by run_id + company_slug + checked_at)
             existing_health = {
                 (r["run_id"], r["company_slug"], r["checked_at"])
                 for r in mconn.execute("SELECT run_id, company_slug, checked_at FROM scan_health").fetchall()
@@ -847,6 +936,73 @@ def rollback_p4_jd_completeness(db_path, backup_sql_path=None):
         conn.execute("DROP TABLE jobs")
         conn.execute("ALTER TABLE jobs_rollback_tmp RENAME TO jobs")
     return {"mode": "rebuilt_without_p4_columns", "remaining_columns": legacy_cols}
+
+
+# ------------------------------------------------------------------ company_profiles helpers & rollback
+def upsert_company_profile(db_path, profile):
+    """Upsert a cached company intel row into `company_profiles`."""
+    now_iso = profile.get("updated_at") or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with _connect(db_path) as conn:
+        conn.execute(
+            """INSERT INTO company_profiles (
+                   company_key, company_name, company_type, established_year,
+                   employee_count, review_rating, work_life_balance, company_summary,
+                   intel_source, updated_at
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(company_key) DO UPDATE SET
+                   company_name = excluded.company_name,
+                   company_type = excluded.company_type,
+                   established_year = COALESCE(excluded.established_year, company_profiles.established_year),
+                   employee_count = COALESCE(excluded.employee_count, company_profiles.employee_count),
+                   review_rating = COALESCE(excluded.review_rating, company_profiles.review_rating),
+                   work_life_balance = COALESCE(excluded.work_life_balance, company_profiles.work_life_balance),
+                   company_summary = COALESCE(excluded.company_summary, company_profiles.company_summary),
+                   intel_source = excluded.intel_source,
+                   updated_at = excluded.updated_at""",
+            (
+                profile["company_key"],
+                profile.get("company_name") or profile["company_key"],
+                profile.get("company_type") or "Unknown",
+                profile.get("established_year"),
+                profile.get("employee_count"),
+                profile.get("review_rating"),
+                profile.get("work_life_balance"),
+                profile.get("company_summary"),
+                profile.get("intel_source") or "unverified",
+                now_iso,
+            ),
+        )
+
+
+def get_company_profile(db_path, company_key):
+    with _connect(db_path) as conn:
+        row = conn.execute("SELECT * FROM company_profiles WHERE company_key = ?", (company_key,)).fetchone()
+    return dict(row) if row else None
+
+
+def is_company_profile_fresh(db_path, company_key, max_age_days=90, now_utc=None):
+    prof = get_company_profile(db_path, company_key)
+    if not prof or not prof.get("updated_at"):
+        return False
+    now = now_utc or datetime.now(timezone.utc)
+    try:
+        dt = datetime.fromisoformat(str(prof["updated_at"]).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return (now - dt).days < max_age_days
+
+
+def rollback_intel_and_expiration(db_path):
+    """Reversible rollback removing `company_profiles` and expiration/one-liner columns from `jobs`."""
+    drop_cols = {"role_one_liner", "is_expired", "expired_at", "expired_reason", "missed_scans"}
+    keep_cols = [c for c in TABLE_COLUMNS["jobs"] if c not in drop_cols]
+    col_list = ", ".join(keep_cols)
+    with _connect(db_path) as conn:
+        conn.execute("DROP TABLE IF EXISTS company_profiles")
+        conn.execute(f"CREATE TABLE jobs_rb_intel AS SELECT {col_list} FROM jobs")
+        conn.execute("DROP TABLE jobs")
+        conn.execute("ALTER TABLE jobs_rb_intel RENAME TO jobs")
+    return {"mode": "rolled_back_intel_and_expiration", "remaining_columns": keep_cols}
 
 
 # ------------------------------------------------------------------ migration helper
