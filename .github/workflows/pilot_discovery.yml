@@ -23,6 +23,11 @@ on:
         description: 'replay up to N DLQ entries (max 5)'
         required: false
         default: '0'
+      run_serpapi:
+        description: 'Force SerpApi Google Jobs run now (uses up to 7 free-tier calls)'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: project-74-discovery
@@ -42,10 +47,15 @@ jobs:
       STATE_GIT_BRANCH: 'main'
       ENABLE_BROAD_MARKET: '1'
       ENABLE_FALLBACK: '1'
+      ENABLE_SERPAPI: '1'
+      SERPAPI_DAILY_SLOTS_UTC: '4'
+      SERPAPI_MAX_REQUESTS_PER_RUN: '7'
+      SERPAPI_MAX_REQUESTS_PER_DAY: '8'
       TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
       TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       CANDIDATE_PROFILE_JSON: ${{ secrets.CANDIDATE_PROFILE_JSON }}
+      SERPAPI_API_KEY: ${{ secrets.SERPAPI_API_KEY }}
       ADZUNA_APP_ID: ${{ secrets.ADZUNA_APP_ID }}
       ADZUNA_APP_KEY: ${{ secrets.ADZUNA_APP_KEY }}
     steps:
@@ -79,9 +89,14 @@ jobs:
             BATCH="A"
           fi
           echo "Running discovery batch: $BATCH"
+          SERP_FLAG=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ github.event.inputs.run_serpapi }}" = "true" ]; then
+            SERP_FLAG="--force-serpapi"
+          fi
           python -m scripts.run_pilot --state-dir ../state \
             --batch "$BATCH" \
             --enable-broad-market \
             --enable-fallback \
+            --enable-serpapi $SERP_FLAG \
             --replay-dlq-key "${{ github.event.inputs.replay_dlq_key }}" \
             --replay-dlq-batch "${{ github.event.inputs.replay_dlq_batch || '0' }}"

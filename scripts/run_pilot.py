@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from connectors import get_collector as get_ats_collector
 from connectors import broad_market as ch_a_broad
 from connectors import feed_fallback as ch_c_fallback
+from connectors import serpapi_google_jobs as ch_serpapi
 from scripts import db_manager as dbm
 from scripts import scorer as sc
 from scripts import state_manager as sm
@@ -164,7 +165,8 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
         checkpoint=None, replay_key=None, replay_batch=0, dry_run=False, max_alerts=None, standard_only=False,
         db_path=None, sql_path=None, md_path=None, run_id=None,
         scorer=None, candidate_profile=None, max_min_experience_years=None, batch=None,
-        enable_broad_market=False, enable_fallback=False, broad_fetcher=None, fallback_fetcher=None):
+        enable_broad_market=False, enable_fallback=False, broad_fetcher=None, fallback_fetcher=None,
+        enable_serpapi=False, force_serpapi=False, serpapi_fetcher=None):
     collectors = collectors or COLLECTORS
     custom_verify = verify
     use_db = db_path is not None
@@ -172,7 +174,7 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
         checkpoint = (lambda phase: None) if use_db else (lambda phase: sm.save_state(state_path, state))
     summary = {"new": 0, "updated": 0, "duplicate": 0, "superseded": 0, "sent": 0, "failed": 0,
                "excluded": 0, "scored": 0, "shortlisted": 0, "manual_review": 0, "below_threshold": 0, "pending_score": 0,
-               "channel_a_jobs": 0, "channel_b_jobs": 0, "channel_c_jobs": 0,
+               "channel_a_jobs": 0, "channel_b_jobs": 0, "channel_c_jobs": 0, "serpapi": None,
                "alerts_aborted": False, "checkpoint2_failed": False, "recovery": None}
 
     if use_db:
@@ -255,6 +257,51 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
                     unified_items.append((emp_stub, raw))
         except Exception as exc:
             health["employers"]["__channel_c_fallback__"] = {
+                "status": "SCAN_INCOMPLETE", "jobs_seen": 0, "errors": [type(exc).__name__]
+            }
+
+    # ---- SerpApi Google Jobs India (Channels A & C, budget-guarded to <= 250/month)
+    if enable_serpapi and (force_serpapi or ch_serpapi.should_run_serpapi_slot(now_utc=now)):
+        try:
+            reg_emps = []
+            if use_db:
+                with dbm._connect(db_path) as conn:
+                    reg_emps = [
+                        dict(r) for r in conn.execute(
+                            "SELECT company_slug, company_name, careers_url, coverage_status FROM employers ORDER BY company_slug ASC"
+                        ).fetchall()
+                    ]
+            fn_serp = serpapi_fetcher or ch_serpapi.run_serpapi_google_jobs
+            s_res = fn_serp(reg_emps, now_utc=now)
+            s_items = s_res.get("items") or []
+            s_errs = s_res.get("errors") or []
+            s_acct = s_res.get("accounting") or {}
+            health["employers"]["__serpapi_google_jobs__"] = {
+                "status": "OK" if s_res.get("status") in ("OK", "SKIPPED_NO_CREDENTIALS") else "SCAN_INCOMPLETE",
+                "jobs_seen": len(s_items),
+                "errors": [f"calls={s_acct.get('total_http_requests', 0)}"] + s_errs[:4],
+            }
+            summary["serpapi"] = {
+                "status": s_res.get("status"),
+                "accounting": s_acct,
+                "funnel": s_res.get("funnel"),
+            }
+            # Only mark non-direct employers as FALLBACK_COVERED (never downgrade working direct collectors)
+            direct_working = {
+                e["company_slug"] for e in reg_emps
+                if e.get("coverage_status") in ("COLLECTOR_WORKING_WITH_JOBS", "COLLECTOR_WORKING_NO_JOBS")
+            }
+            for matched_slug in s_res.get("matched_registry_slugs") or []:
+                if matched_slug not in direct_working:
+                    fallback_covered_slugs.add(matched_slug)
+            for emp_stub, raw in s_items:
+                if raw.get("source_channel") == "channel_c_fallback":
+                    summary["channel_c_jobs"] += 1
+                else:
+                    summary["channel_a_jobs"] += 1
+                unified_items.append((emp_stub, raw))
+        except Exception as exc:
+            health["employers"]["__serpapi_google_jobs__"] = {
                 "status": "SCAN_INCOMPLETE", "jobs_seen": 0, "errors": [type(exc).__name__]
             }
 
@@ -458,6 +505,8 @@ def main(argv=None):
     ap.add_argument("--batch", choices=["A", "B", "all"], default="all", help="employer scan batch (A, B, or all)")
     ap.add_argument("--enable-broad-market", action="store_true", help="enable Channel A broad India market discovery")
     ap.add_argument("--enable-fallback", action="store_true", help="enable Channel C employer-whitelisted fallback")
+    ap.add_argument("--enable-serpapi", action="store_true", help="enable budget-guarded SerpApi Google Jobs India (Channels A & C)")
+    ap.add_argument("--force-serpapi", action="store_true", help="run SerpApi immediately regardless of UTC schedule slot")
     args = ap.parse_args(argv)
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
@@ -488,6 +537,8 @@ def main(argv=None):
     ckpt = (lambda phase: git_checkpoint(args.state_dir, f"state checkpoint {phase}", db_path=db_path)) if use_git else (lambda phase: None)
     en_broad = args.enable_broad_market or os.environ.get("ENABLE_BROAD_MARKET") == "1"
     en_fb = args.enable_fallback or os.environ.get("ENABLE_FALLBACK") == "1"
+    en_serp = args.enable_serpapi or os.environ.get("ENABLE_SERPAPI") == "1"
+    force_serp = args.force_serpapi or os.environ.get("FORCE_SERPAPI") == "1"
     _, _, summary = run(
         employers, rules, os.path.join(args.state_dir, "seen_jobs.json"),
         os.path.join(args.state_dir, "health.json"), now,
@@ -496,7 +547,8 @@ def main(argv=None):
         max_alerts=args.max_alerts, standard_only=args.standard_only,
         db_path=db_path, sql_path=sql_path, md_path=md_path, run_id=run_id,
         scorer=gemini_scorer, candidate_profile=profile, batch=args.batch,
-        enable_broad_market=en_broad, enable_fallback=en_fb)
+        enable_broad_market=en_broad, enable_fallback=en_fb,
+        enable_serpapi=en_serp, force_serpapi=force_serp)
     print(json.dumps(summary))
     return 1 if summary["alerts_aborted"] else 0
 

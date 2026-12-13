@@ -15,7 +15,7 @@ DEFAULT_MOBILE_STUDIO_URL = "https://arunodhay-pk.github.io/project-74-studio/"
 log = logging.getLogger("project74.telegram")
 
 _TOKEN_RE = re.compile(r"bot\d{3,}:[A-Za-z0-9_-]{10,}")
-_AUTH_RE = re.compile(r"(?i)(authorization|x-telegram-bot-api-secret-token|x-goog-api-key)\s*[:=]\s*(?:bearer\s+|basic\s+)?\S+")
+_AUTH_RE = re.compile(r"(?i)(authorization|x-telegram-bot-api-secret-token|x-goog-api-key|api_key)\s*[:=]\s*(?:bearer\s+|basic\s+)?[^\s&]+")
 
 
 def redact(text, token=None):
