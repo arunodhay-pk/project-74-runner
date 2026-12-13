@@ -27,15 +27,36 @@ from scripts import db_manager as dbm
 
 SERPAPI_ENDPOINT = "https://serpapi.com/search.json"
 
-DEFAULT_SERPAPI_QUERIES = (
+EVEN_DAY_QUERIES = (
     "Business Analyst Bengaluru",
     "Business Analyst Hyderabad",
     "Business Analyst Chennai",
     "Business Analyst Kochi",
     "Business Analyst India Remote",
-    "Process Improvement Analyst Operations Analyst Bengaluru",
-    "Oracle Business Analyst Enterprise Business Analyst India",
+    "Oracle Business Analyst OR ERP Business Analyst India",
+    "Process Improvement Analyst OR Operations Analyst South India",
 )
+
+ODD_DAY_QUERIES = (
+    "Salesforce Business Analyst OR CRM Business Analyst India",
+    "Functional Business Analyst OR IT Business Analyst Bengaluru",
+    "Functional Business Analyst OR IT Business Analyst Hyderabad",
+    "Product Analyst OR Systems Analyst South India",
+    "Business Analyst Bengaluru SQL OR Agile",
+    "Business Analyst Hyderabad SQL OR Agile",
+    "Business Analyst Chennai OR Kochi",
+)
+
+DEFAULT_SERPAPI_QUERIES = EVEN_DAY_QUERIES
+
+
+def select_serpapi_queries(now_utc=None):
+    """Select 7 fresh queries alternating by UTC day-of-year parity (`day % 2`)."""
+    now = now_utc or datetime.now(timezone.utc)
+    day_of_year = now.timetuple().tm_yday
+    if day_of_year % 2 == 0:
+        return EVEN_DAY_QUERIES, "even"
+    return ODD_DAY_QUERIES, "odd"
 
 _AGGREGATOR_HOSTS = (
     "linkedin.com", "indeed.com", "naukri.com", "glassdoor.", "foundit.in",
@@ -127,7 +148,7 @@ def run_serpapi_google_jobs(
     registry_employers,
     *,
     session=None,
-    queries=DEFAULT_SERPAPI_QUERIES,
+    queries=None,
     max_requests_per_run=None,
     max_requests_per_day=None,
     requests_used_today=0,
@@ -142,6 +163,10 @@ def run_serpapi_google_jobs(
     day_cap = int(max_requests_per_day if max_requests_per_day is not None else os.environ.get("SERPAPI_MAX_REQUESTS_PER_DAY", "8"))
     now = now_utc or datetime.now(timezone.utc)
     now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    if queries is None:
+        queries, query_pool = select_serpapi_queries(now)
+    else:
+        query_pool = "custom"
 
     accounting = {
         "primary_requests": 0,
@@ -191,7 +216,7 @@ def run_serpapi_google_jobs(
             "q": q,
             "gl": "in",
             "hl": "en",
-            "chips": "date_posted:week",
+            "chips": "date_posted:3days",
             "api_key": api_key,
         }
         data = None
@@ -317,6 +342,7 @@ def run_serpapi_google_jobs(
     return {
         "status": "OK" if not errors else "PARTIAL",
         "queried_at": now_iso,
+        "query_pool": query_pool,
         "accounting": accounting,
         "items": deduped,
         "matched_registry_slugs": sorted(matched_slugs),

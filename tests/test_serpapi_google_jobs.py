@@ -152,3 +152,36 @@ def test_serpapi_two_stage_routing_budget_cap_and_full_jd_validated_score(tmp_pa
     with dbm._connect(db_path) as conn:
         tcs_cov = conn.execute("SELECT coverage_status FROM employers WHERE company_slug='tata_consultancy_services'").fetchone()[0]
     assert tcs_cov == "FALLBACK_COVERED"
+
+
+def test_serpapi_2day_rotating_query_pool_and_3days_freshness(monkeypatch):
+    monkeypatch.setenv("SERPAPI_API_KEY", "dummy_key")
+    even_dt = datetime(2026, 12, 12, 4, 17, tzinfo=timezone.utc)  # tm_yday=346 (even)
+    odd_dt = datetime(2026, 12, 13, 4, 17, tzinfo=timezone.utc)   # tm_yday=347 (odd)
+
+    q_even, p_even = serp.select_serpapi_queries(even_dt)
+    q_odd, p_odd = serp.select_serpapi_queries(odd_dt)
+    assert p_even == "even" and len(q_even) == 7
+    assert p_odd == "odd" and len(q_odd) == 7
+    assert any("Oracle Business Analyst" in q for q in q_even)
+    assert any("Salesforce Business Analyst" in q for q in q_odd)
+
+    sess = _FakeSerpSession([_Resp(200, {"jobs_results": []}) for _ in range(10)])
+    res = serp.run_serpapi_google_jobs([], session=sess, max_requests_per_run=7, max_requests_per_day=8, now_utc=odd_dt)
+    assert res["query_pool"] == "odd"
+    assert res["accounting"]["total_http_requests"] == 7
+    assert all(p.get("chips") == "date_posted:3days" for _, p in sess.calls)
+
+
+def test_sp_global_workday_parsing_and_manual_job_ui():
+    from scripts import discover_ats as da
+    parsed = da.parse_workday_url("https://spgi.wd5.myworkdayjobs.com/SPGI_Careers")
+    assert parsed == {
+        "host": "spgi.wd5.myworkdayjobs.com",
+        "tenant": "spgi",
+        "site": "SPGI_Careers",
+        "careers_url": "https://spgi.wd5.myworkdayjobs.com/SPGI_Careers",
+    }
+    html = open(os.path.join(ROOT, "mobile_studio", "index.html"), encoding="utf-8").read()
+    for tok in ("btnAddManualJob", "manualJobModal", "Score with AI", "Save &amp; Sync to Project 74", 'jd_completeness: "manual_full"'):
+        assert tok in html, f"Missing manual job feature: {tok}"

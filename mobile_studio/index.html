@@ -276,6 +276,7 @@
       </div>
     </div>
     <div class="hdr-actions">
+      <button id="btnAddManualJob" class="btn-green">+ Add Manual Job</button>
       <button id="btnThemeToggle" title="Toggle Dark / Light Mode">☀️ Light</button>
       <button id="btnSync" class="btn-primary">Sync Shortlist</button>
       <button id="btnOpenSetup">Setup &amp; Backup</button>
@@ -693,6 +694,29 @@
         <input id="fileImport" type="file" accept=".json,application/json" style="display:none;" />
       </div>
     </aside>
+  </div>
+
+  <!-- + Add Manual Job Modal -->
+  <div id="manualJobModal" class="modal-backdrop">
+    <div class="modal" style="width:min(680px,96vw);">
+      <div class="drawer-hdr">
+        <h2 style="margin:0;">+ Add Manual Job (Instant Local Score &amp; Cross-Device Sync)</h2>
+        <button id="btnCloseManualJob">Close</button>
+      </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+        <div><label for="mjTitle">Job Title *</label><input id="mjTitle" type="text" placeholder="e.g. Business Analyst (Salesforce / Oracle)" /></div>
+        <div><label for="mjCompany">Company Name *</label><input id="mjCompany" type="text" placeholder="e.g. S&amp;P Global" /></div>
+        <div><label for="mjLocation">Location *</label><input id="mjLocation" type="text" placeholder="e.g. Hyderabad, India" /></div>
+        <div><label for="mjUrl">Application URL *</label><input id="mjUrl" type="text" placeholder="https://..." /></div>
+      </div>
+      <label for="mjJd">Full Job Description *</label>
+      <textarea id="mjJd" style="min-height:150px;" placeholder="Paste the full employer JD here (sets jd_completeness = manual_full for instant PDF/DOCX generation)..."></textarea>
+      <div id="mjScoreBox" class="subcard" style="display:none; margin-top:4px;"></div>
+      <div class="actions-row" style="margin-top:8px;">
+        <button id="btnScoreManualJob" class="btn-primary">Score with AI</button>
+        <button id="btnSaveManualJob" class="btn-green">Save &amp; Sync to Project 74</button>
+      </div>
+    </div>
   </div>
 
   <!-- Company Intel Modal -->
@@ -3141,8 +3165,169 @@
       svg.innerHTML = inner;
     }
 
+    // ---- + Add Manual Job (Local Gemini Scoring + P0 SHA-Safe Sync to project74.sql)
+    let manualJobScoreResult = null;
+
+    function simpleHashHex(str, len = 16) {
+      let h1 = 0xdeadbeef ^ str.length, h2 = 0x41c6ce57 ^ str.length;
+      for (let i = 0; i < str.length; i++) {
+        const ch = str.charCodeAt(i);
+        h1 = Math.imul(h1 ^ ch, 2654435761);
+        h2 = Math.imul(h2 ^ ch, 1597334677);
+      }
+      h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+      h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+      return ((h2 >>> 0).toString(16).padStart(8, "0") + (h1 >>> 0).toString(16).padStart(8, "0")).slice(0, len);
+    }
+
+    async function scoreManualJobInBrowser() {
+      const title = $("mjTitle").value.trim();
+      const company = $("mjCompany").value.trim();
+      const loc = $("mjLocation").value.trim();
+      const jd = $("mjJd").value.trim();
+      if (!title || !company || !jd) {
+        showStatus("Enter Job Title, Company Name, and Full Job Description to score.", "err");
+        return;
+      }
+      if (!state.gemini_key) {
+        showStatus("Add your Gemini API key in Setup & Backup to score locally (you can still save without scoring).", "err");
+        return;
+      }
+      $("btnScoreManualJob").disabled = true;
+      $("mjScoreBox").style.display = "block";
+      $("mjScoreBox").innerHTML = `<span class="muted">Scoring against your synced profile via Gemini...</span>`;
+      try {
+        const prof = {
+          designation: (state.master_resume_json && state.master_resume_json.designation) || "Business Analyst",
+          skills: flattenSkillsFromResume(state.master_resume_json || DEFAULT_RESUME),
+          certifications: (state.master_resume_json && state.master_resume_json.certifications) || [],
+          experience: (state.master_resume_json && state.master_resume_json.experience) || []
+        };
+        const prompt = `Strict truthful recruiter. Score 0-100 using ONLY candidate profile (never hallucinate skills).\nPROFILE: ${JSON.stringify(prof)}\nTITLE: ${title}\nCOMPANY: ${company}\nLOCATION: ${loc}\nJD:\n${jd.slice(0, 6000)}\nReturn STRICT JSON ONLY: {"score": 0-100, "matched_skills": [], "skill_gaps": [], "role_one_liner": "<=160 chars", "salary_text": null, "experience_text": "2-5 years or null", "rationale": "1-2 sentences"}`;
+        const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "x-goog-api-key": state.gemini_key },
+          body: JSON.stringify({ contents: [{ parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json" } })
+        });
+        if (!r.ok) throw new Error(`Gemini HTTP ${r.status}`);
+        const gd = await r.json();
+        const txt = (((gd.candidates || [])[0] || {}).content?.parts || []).map((p) => p.text || "").join("").trim().replace(/^```(?:json)?\s*|\s*```$/gi, "");
+        manualJobScoreResult = JSON.parse(txt);
+        const scVal = Number(manualJobScoreResult.score || 75);
+        $("mjScoreBox").innerHTML = `<strong>Score: ${scVal.toFixed(0)}/100</strong> · ${escapeHtml(manualJobScoreResult.role_one_liner || "")}<br><span class="muted">Matched: ${escapeHtml((manualJobScoreResult.matched_skills || []).slice(0, 5).join(", "))} | Gaps: ${escapeHtml((manualJobScoreResult.skill_gaps || []).slice(0, 4).join(", ") || "None")}</span>`;
+      } catch (e) {
+        $("mjScoreBox").innerHTML = `<span style="color:var(--red);">Score failed: ${escapeHtml(e.message)}</span>`;
+      } finally {
+        $("btnScoreManualJob").disabled = false;
+      }
+    }
+
+    async function saveManualJobToGitHub() {
+      const title = $("mjTitle").value.trim();
+      const company = $("mjCompany").value.trim();
+      const loc = $("mjLocation").value.trim() || "India";
+      const url = $("mjUrl").value.trim();
+      const jd = $("mjJd").value.trim();
+      if (!title || !company || !url || !jd) {
+        showStatus("Please fill Job Title, Company Name, Application URL, and Full Job Description.", "err");
+        return;
+      }
+      if (!state.gh_token) {
+        showStatus("Add your GitHub PAT in Setup & Backup first to save to project-74-state.", "err");
+        return;
+      }
+      $("btnSaveManualJob").disabled = true;
+      showStatus("Saving manual job to project74.sql (P0 SHA-safe sync)...", "ok");
+      try {
+        const slug = company.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "") || "manual_co";
+        const h8 = simpleHashHex(`${slug}|${title}|${url}`, 8);
+        const reqId = `MANUAL-${h8}`;
+        const canonKey = `${slug}::${reqId}`;
+        const fp = simpleHashHex(`${canonKey}|${jd.slice(0, 500)}`, 16) + simpleHashHex(url, 16);
+        const evId = simpleHashHex(`${canonKey}:${fp}`, 16);
+        const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+        const today = nowIso.slice(0, 10);
+        const scVal = manualJobScoreResult && manualJobScoreResult.score !== undefined ? Number(manualJobScoreResult.score) : 80;
+        const alertSt = scVal >= 75 ? "shortlisted" : (scVal >= 65 ? "manual_review" : "shortlisted");
+        const tier = scVal >= 85 ? "priority_85_plus" : (scVal >= 77 ? "standard_77_84" : (scVal >= 75 ? "borderline_75_76" : "manual_review_65_74"));
+        const matchedJson = JSON.stringify((manualJobScoreResult && manualJobScoreResult.matched_skills) || []);
+        const gapsJson = JSON.stringify((manualJobScoreResult && manualJobScoreResult.skill_gaps) || []);
+        const oneLiner = (manualJobScoreResult && manualJobScoreResult.role_one_liner) || `${title} at ${company} (${loc}).`;
+        const salTxt = (manualJobScoreResult && manualJobScoreResult.salary_text) || null;
+        const expTxt = (manualJobScoreResult && manualJobScoreResult.experience_text) || null;
+
+        const MAX_RETRIES = 3;
+        let saved = false;
+        for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+          const remote = await fetchGitHubFile(state.repo, "project74.sql", state.branch, state.gh_token);
+          if (remote.text.includes(`'${canonKey}'`)) { saved = true; break; }
+          const lines = remote.text.split(/\r?\n/);
+          // Detect exact jobs column list from existing INSERT INTO jobs line
+          let jobCols = null;
+          for (const ln of lines) {
+            const m = ln.match(/^INSERT INTO jobs \(([^)]+)\) VALUES /);
+            if (m) { jobCols = m[1].split(",").map((c) => c.trim()); break; }
+          }
+          if (!jobCols) throw new Error("Could not detect jobs table columns in project74.sql");
+          const rowMap = {
+            canonical_key: canonKey, company_slug: slug, requisition_id: reqId, title, location: loc,
+            posted_date: today, apply_url: url, fingerprint: fp, event_id: evId,
+            classification: "alert", state: "discovered", status: "open",
+            alerted_fingerprints_json: "[]", ai_score: scVal, matched_skills_json: matchedJson,
+            skill_gaps_json: gapsJson, alert_status: alertSt, first_seen: nowIso,
+            fingerprint_first_seen: nowIso, last_seen: nowIso, terminal_at: null,
+            failed_attempts: 0, dlq_retry_count: 0, next_retry_at: null,
+            notification_payload_json: null, applied_at: null, source_channel: "manual",
+            score_tier: tier, preliminary_score: null, validated_score: scVal,
+            jd_completeness: "manual_full", role_one_liner: oneLiner, is_expired: 0,
+            expired_at: null, expired_reason: null, missed_scans: 0,
+            salary_text: salTxt, experience_text: expTxt, experience_typo_suspect: 0, experience_typo_note: null
+          };
+          const insertLine = `INSERT INTO jobs (${jobCols.join(", ")}) VALUES (${jobCols.map((c) => sqlLit(c in rowMap ? rowMap[c] : null)).join(", ")});`;
+          const commitIdx = lines.lastIndexOf("COMMIT;");
+          if (commitIdx >= 0) lines.splice(commitIdx, 0, insertLine);
+          else lines.push(insertLine);
+
+          const put = await fetch(`https://api.github.com/repos/${state.repo}/contents/project74.sql`, {
+            method: "PUT",
+            headers: { "Authorization": `Bearer ${state.gh_token}`, "Accept": "application/vnd.github+json", "Content-Type": "application/json" },
+            body: JSON.stringify({ message: `Add manual job ${canonKey} via Prep Studio`, content: utf8ToB64(lines.join("\n")), sha: remote.sha, branch: state.branch })
+          });
+          if (put.ok) { saved = true; break; }
+          if (put.status === 409 && attempt < MAX_RETRIES) continue;
+          const eb = await put.text().catch(() => "");
+          if (put.status === 422 && isShaConflict422(eb) && attempt < MAX_RETRIES) continue;
+          throw new Error(`GitHub HTTP ${put.status}: ${eb.slice(0, 160)}`);
+        }
+        if (!saved) throw new Error("Manual job sync failed after retries");
+        $("manualJobModal").classList.remove("open");
+        await syncShortlist();
+        if (state.jobs.some((x) => x.canonical_key === canonKey)) {
+          selectJob(canonKey);
+          $("edFullJd").value = jd;
+          updateReadinessBanner();
+          switchView("workspace");
+        }
+        showStatus(`Saved & synced manual job ${canonKey} (jd_completeness=manual_full).`, "ok");
+      } catch (e) {
+        showStatus("Save manual job failed: " + e.message, "err");
+      } finally {
+        $("btnSaveManualJob").disabled = false;
+      }
+    }
+
     loadLocalConfig();
     applyTheme(localStorage.getItem(THEME_KEY) || "dark");
+    $("btnAddManualJob").onclick = () => {
+      manualJobScoreResult = null;
+      $("mjTitle").value = ""; $("mjCompany").value = ""; $("mjLocation").value = ""; $("mjUrl").value = ""; $("mjJd").value = "";
+      $("mjScoreBox").style.display = "none";
+      $("manualJobModal").classList.add("open");
+    };
+    $("btnCloseManualJob").onclick = () => $("manualJobModal").classList.remove("open");
+    $("manualJobModal").onclick = (e) => { if (e.target === $("manualJobModal")) $("manualJobModal").classList.remove("open"); };
+    $("btnScoreManualJob").onclick = scoreManualJobInBrowser;
+    $("btnSaveManualJob").onclick = saveManualJobToGitHub;
     $("btnThemeToggle").onclick = toggleTheme;
     if ($("fCompType")) $("fCompType").onchange = renderDashboard;
     $("tabManualReview").onclick = () => switchView("manual");
