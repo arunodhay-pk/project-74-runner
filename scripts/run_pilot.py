@@ -287,8 +287,9 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
                 "status": "SCAN_INCOMPLETE", "jobs_seen": 0, "errors": [type(exc).__name__]
             }
 
-    # ---- SerpApi Google Jobs India (Channels A & C, budget-guarded to <= 250/month)
-    if enable_serpapi and (force_serpapi or ch_serpapi.should_run_serpapi_slot(now_utc=now)):
+    # ---- SerpApi Google Jobs India (Channels A & C, cron-delay-safe <= 1 run/day, <= 7 calls/day)
+    already_ran_serpapi = dbm.has_serpapi_run_today(db_path, now.strftime("%Y-%m-%d")) if use_db else False
+    if enable_serpapi and ch_serpapi.should_run_serpapi_today(now_utc=now, already_ran_today=already_ran_serpapi, force=force_serpapi):
         try:
             reg_emps = []
             if use_db:
@@ -346,6 +347,8 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
             detail_verified=rec.get("detail_verified", False),
         )
         rec["jd_completeness"] = jd_comp
+        src_tier = raw.get("apply_source_tier") or ("direct_ats" if src_channel == "channel_b_direct" else None)
+        src_name = raw.get("apply_source_name") or (emp.get("platform", "Direct ATS").title() if src_channel == "channel_b_direct" else None)
         metadata_by_key[rec["canonical_key"]] = {
             "company_slug": rec["company_slug"],
             "requisition_id": rec.get("requisition_id"),
@@ -359,6 +362,8 @@ def run(employers, rules, state_path, health_path, now, collectors=None, verify=
             "experience_text": rec.get("experience_text"),
             "experience_typo_suspect": rec.get("experience_typo_suspect", 0),
             "experience_typo_note": rec.get("experience_typo_note"),
+            "apply_source_tier": src_tier,
+            "apply_source_name": src_name,
         }
         existing = state["jobs"].get(rec["canonical_key"])
         if existing:

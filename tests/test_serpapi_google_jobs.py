@@ -185,3 +185,59 @@ def test_sp_global_workday_parsing_and_manual_job_ui():
     html = open(os.path.join(ROOT, "mobile_studio", "index.html"), encoding="utf-8").read()
     for tok in ("btnAddManualJob", "manualJobModal", "Score with AI", "Save &amp; Sync to Project 74", 'jd_completeness: "manual_full"'):
         assert tok in html, f"Missing manual job feature: {tok}"
+
+
+def test_cron_delay_safe_serpapi_guard_and_3tier_link_selector(tmp_path):
+    # Cron delayed to 05:58 UTC -> still runs because already_ran_today=False!
+    assert serp.should_run_serpapi_today(datetime(2026, 12, 15, 5, 58, tzinfo=timezone.utc), already_ran_today=False) is True
+    # Already ran today -> skips!
+    assert serp.should_run_serpapi_today(datetime(2026, 12, 15, 8, 17, tzinfo=timezone.utc), already_ran_today=True) is False
+    # Before 04:00 UTC -> waits for morning slot
+    assert serp.should_run_serpapi_today(datetime(2026, 12, 15, 2, 17, tzinfo=timezone.utc), already_ran_today=False) is False
+
+    # DB helper has_serpapi_run_today
+    dbp = str(tmp_path / "u.db")
+    dbm.init_db(dbp)
+    assert dbm.has_serpapi_run_today(dbp, "2026-12-15") is False
+    dbm.record_usage_log(dbp, {"run_date": "2026-12-15", "recorded_at": "2026-12-15T05:58:00Z", "serpapi_calls_run": 7})
+    assert dbm.has_serpapi_run_today(dbp, "2026-12-15") is True
+
+    # 3-Tier ranking: Workday beats LinkedIn beats Shine
+    url, tier, name = serp.select_trusted_apply_url({
+        "apply_options": [
+            {"title": "Shine", "link": "https://www.shine.com/jobs/ba/123"},
+            {"title": "LinkedIn", "link": "https://www.linkedin.com/jobs/view/456"},
+            {"title": "S&P Global", "link": "https://spgi.wd5.myworkdayjobs.com/SPGI_Careers/job/333265"},
+        ]
+    }, company_name="S&P Global")
+    assert tier == "direct_ats" and name == "Workday" and "spgi.wd5.myworkdayjobs.com" in url
+
+    # Tier 2 fallback: LinkedIn accepted when Shine + LinkedIn
+    url2, tier2, name2 = serp.select_trusted_apply_url({
+        "apply_options": [
+            {"title": "Shine", "link": "https://www.shine.com/jobs/ba/123"},
+            {"title": "LinkedIn", "link": "https://www.linkedin.com/jobs/view/456"},
+        ]
+    }, company_name="Acme")
+    assert tier2 == "trusted_board" and name2 == "LinkedIn"
+
+    # Tier 3 only (Shine / JobLeads / MyInternships) -> strictly REJECTED!
+    url3, tier3, _ = serp.select_trusted_apply_url({
+        "apply_options": [
+            {"title": "Shine", "link": "https://www.shine.com/jobs/ba/123"},
+            {"title": "JobLeads", "link": "https://www.jobleads.com/in/job/ba-123"},
+        ]
+    }, company_name="Acme")
+    assert url3 == "" and tier3 == "untrusted"
+
+    # Non-job URLs rejected
+    assert serp.is_non_job_url("https://www.naukri.com/jobs-in-bengaluru") is True
+    assert serp.is_non_job_url("https://careers.acme.com/job-search") is True
+    assert serp.is_non_job_url("https://careers.acme.com/") is True
+    assert serp.is_non_job_url("https://careers.acme.com/jobs/12345") is False
+
+    # Workflow failure alert & Studio trust badges
+    wf = open(os.path.join(ROOT, ".github", "workflows", "pilot_discovery.yml"), encoding="utf-8").read()
+    assert "if: failure()" in wf and "Project 74 run failed" in wf
+    html = open(os.path.join(ROOT, "mobile_studio", "index.html"), encoding="utf-8").read()
+    assert "✓ Official Portal" in html and "chkDirectOnly" in html and "Official Careers ↗" in html

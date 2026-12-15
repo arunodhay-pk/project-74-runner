@@ -58,11 +58,42 @@ def select_serpapi_queries(now_utc=None):
         return EVEN_DAY_QUERIES, "even"
     return ODD_DAY_QUERIES, "odd"
 
-_AGGREGATOR_HOSTS = (
-    "linkedin.com", "indeed.com", "naukri.com", "glassdoor.", "foundit.in",
-    "shine.com", "timesjobs.com", "adzuna.", "jooble.org", "simplyhired.",
-    "talent.com", "ziprecruiter.com", "bebee.com", "grabjobs.co",
+_TIER1_ATS_DOMAINS = (
+    "myworkdayjobs.com", "greenhouse.io", "lever.co", "smartrecruiters.com",
+    "oraclecloud.com", "icims.com", "successfactors.com", "successfactors.eu",
+    "sapsf.com", "jobs2web.com", "taleo.net", "ashbyhq.com", "darwinbox.in",
+    "keka.com", "bamboohr.com", "jobvite.com", "ibegin.tcs.com",
 )
+
+_TIER2_TRUSTED_BOARDS = {
+    "linkedin.com": "LinkedIn",
+    "naukri.com": "Naukri",
+    "wellfound.com": "Wellfound",
+    "instahyre.com": "Instahyre",
+    "hirist.tech": "Hirist",
+    "glassdoor.co.in": "Glassdoor",
+    "glassdoor.com": "Glassdoor",
+    "indeed.co.in": "Indeed",
+    "indeed.com": "Indeed",
+}
+
+_TIER3_BLOCKED_DOMAINS = (
+    "shine.com", "timesjobs.com", "freshersworld.com", "apna.co", "workindia.in",
+    "quikr.com", "jobrapido", "bebee.com", "talent.com", "whatjobs", "adzuna.",
+    "jooble.", "learn4good.com", "postjobfree.com", "click.appcast.io",
+    "simplyhired.", "foundit.", "jobleads.com", "myinternships.in", "mypivot.work",
+    "kitjob.in", "bayt.com", "grabjobs.co", "ziprecruiter.com",
+)
+
+_NON_JOB_PATH_RE = re.compile(
+    r"(?i)(?:/job-search(?:/|$)|/jobs-in-[^/]+/?$|/register(?:/|$)|/login(?:/|$)|/signin(?:/|$)|/signup(?:/|$))"
+)
+
+_COMPANY_STOP = frozenset({
+    "private", "limited", "pvt", "ltd", "inc", "llc", "corp", "corporation",
+    "india", "global", "technologies", "technology", "solutions", "services", "group",
+    "software", "systems", "consulting", "consultancy", "staffing", "careers",
+})
 
 
 def _slugify(name):
@@ -70,8 +101,20 @@ def _slugify(name):
     return s or "unknown"
 
 
+def should_run_serpapi_today(now_utc=None, already_ran_today=False, force=False, min_hour_utc=4):
+    """Cron-delay-safe daily trigger: runs on the first slot at/after `min_hour_utc` (04:00 UTC)
+    if SerpApi has NOT yet run today (from `usage_logs`). Strictly <=1 scheduled run/day.
+    """
+    if force:
+        return True
+    if already_ran_today:
+        return False
+    now = now_utc or datetime.now(timezone.utc)
+    return now.hour >= int(min_hour_utc)
+
+
 def should_run_serpapi_slot(now_utc=None, force=False):
-    """Return True if SerpApi should execute on this UTC hour slot (default: 1 slot/day at 04:xx UTC)."""
+    """Backward-compatible slot helper (checks `SERPAPI_DAILY_SLOTS_UTC` min hour)."""
     if force:
         return True
     slots_raw = os.environ.get("SERPAPI_DAILY_SLOTS_UTC", "4").strip()
@@ -83,6 +126,114 @@ def should_run_serpapi_slot(now_utc=None, force=False):
     except ValueError:
         slots = {4}
     return now.hour in slots
+
+
+def is_non_job_url(url):
+    """Reject generic search pages, login/register walls, or root homepages with no job slug."""
+    if not url or not str(url).lower().startswith("https://"):
+        return True
+    sp = urlsplit(str(url).strip())
+    path = (sp.path or "").strip()
+    if path in ("", "/") and not sp.query:
+        return True
+    if _NON_JOB_PATH_RE.search(path):
+        return True
+    return False
+
+
+def classify_apply_url(url, company_name="", registry_careers_url="", option_title=""):
+    """Classify a single apply URL into `(tier, source_name)`.
+
+    Tiers:
+      - `direct_ats`      (Tier 1: known ATS platform)
+      - `company_career`  (Tier 1: official company career portal / matching employer domain)
+      - `trusted_board`   (Tier 2: LinkedIn, Naukri, Wellfound, Instahyre, Hirist, Glassdoor, Indeed)
+      - `untrusted`       (Tier 3: Shine, spam aggregators, non-job URLs, or unknown third parties)
+    """
+    if is_non_job_url(url):
+        return "untrusted", "Blocked (Non-Job URL)"
+    host = (urlsplit(str(url).strip()).hostname or "").lower()
+    if not host:
+        return "untrusted", "Blocked"
+
+    # Explicit Tier 3 blocklist always wins
+    if any(b in host for b in _TIER3_BLOCKED_DOMAINS):
+        return "untrusted", host
+
+    # Tier 1A: Known ATS domains
+    for ats in _TIER1_ATS_DOMAINS:
+        if host == ats or host.endswith("." + ats) or ats in host:
+            label = "Workday" if "myworkdayjobs" in host else (
+                "Greenhouse" if "greenhouse" in host else (
+                "Lever" if "lever.co" in host else (
+                "Oracle Cloud" if "oraclecloud" in host else (
+                "SmartRecruiters" if "smartrecruiters" in host else (
+                "iCIMS" if "icims" in host else (
+                "SuccessFactors" if ("successfactors" in host or "sapsf" in host or "jobs2web" in host) else "Official ATS"))))))
+            return "direct_ats", label
+
+    # Tier 1B: Matches employer's verified registry careers_url host
+    if registry_careers_url:
+        reg_host = (urlsplit(registry_careers_url).hostname or "").lower()
+        if reg_host and (host == reg_host or host.endswith("." + reg_host)):
+            return "company_career", f"{company_name} Careers".strip() if company_name else "Official Portal"
+
+    # Tier 2: Explicit trusted boards (checked BEFORE generic careers.* to avoid careers.shine.com etc.)
+    for dom, label in _TIER2_TRUSTED_BOARDS.items():
+        if host == dom or host.endswith("." + dom):
+            return "trusted_board", label
+
+    # Tier 1C: Official company subdomain (careers.* / jobs.*) or host containing employer brand token
+    if host.startswith(("careers.", "jobs.")):
+        return "company_career", f"{company_name} Careers".strip() if company_name else "Official Portal"
+
+    brand_tokens = [
+        t for t in re.findall(r"[a-z0-9]+", (company_name or "").lower())
+        if len(t) >= 4 and t not in _COMPANY_STOP
+    ]
+    host_base = host.split(".")[0] if not host.startswith("www.") else (host.split(".")[1] if len(host.split(".")) > 1 else host)
+    if brand_tokens and any(tok in host_base for tok in brand_tokens):
+        return "company_career", f"{company_name} Careers".strip() if company_name else "Official Portal"
+
+    return "untrusted", host
+
+
+def select_trusted_apply_url(job_item, company_name="", registry_careers_url=""):
+    """Rank ALL `apply_options` strictly: Tier 1 (direct_ats/company_career) > Tier 2 (trusted_board).
+    Rejects Tier-3-only postings (`("", "untrusted", "Blocked")`).
+    """
+    options = job_item.get("apply_options") or []
+    tier1, tier2 = [], []
+    for opt in options:
+        link = (opt.get("link") or "").strip()
+        if not link:
+            continue
+        tier, src_name = classify_apply_url(
+            link, company_name=company_name,
+            registry_careers_url=registry_careers_url,
+            option_title=opt.get("title") or "",
+        )
+        if tier in ("direct_ats", "company_career"):
+            tier1.append((0 if tier == "direct_ats" else 1, link, tier, src_name))
+        elif tier == "trusted_board":
+            # Prefer LinkedIn / Naukri first among trusted boards
+            prio = 0 if src_name in ("LinkedIn", "Naukri") else 1
+            tier2.append((prio, link, tier, src_name))
+    if tier1:
+        tier1.sort(key=lambda x: x[0])
+        _, link, tier, src_name = tier1[0]
+        return link, tier, src_name
+    if tier2:
+        tier2.sort(key=lambda x: x[0])
+        _, link, tier, src_name = tier2[0]
+        return link, tier, src_name
+    return "", "untrusted", "Blocked"
+
+
+def pick_best_apply_url(job_item, company_name="", registry_careers_url=""):
+    """Compatibility wrapper returning `(url, is_tier1)`."""
+    url, tier, _ = select_trusted_apply_url(job_item, company_name=company_name, registry_careers_url=registry_careers_url)
+    return url, tier in ("direct_ats", "company_career")
 
 
 def parse_google_jobs_posted_at(posted_at, now_utc=None):
@@ -110,30 +261,6 @@ def parse_google_jobs_posted_at(posted_at, now_utc=None):
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
         return s
     return None
-
-
-def pick_best_apply_url(job_item):
-    """Pick the best direct apply URL from SerpApi `apply_options` (preferring employer portals)."""
-    options = job_item.get("apply_options") or []
-    direct_candidates = []
-    fallback_candidates = []
-    for opt in options:
-        link = (opt.get("link") or "").strip()
-        if not link or not link.lower().startswith("https://"):
-            continue
-        host = (urlsplit(link).hostname or "").lower()
-        if any(agg in host for agg in _AGGREGATOR_HOSTS):
-            fallback_candidates.append(link)
-        else:
-            direct_candidates.append(link)
-    if direct_candidates:
-        return direct_candidates[0], True
-    if fallback_candidates:
-        return fallback_candidates[0], False
-    share = (job_item.get("share_link") or "").strip()
-    if share.lower().startswith("https://"):
-        return share, False
-    return "", False
 
 
 def _stable_job_id(job_item):
@@ -250,12 +377,13 @@ def run_serpapi_google_jobs(
         if isinstance(data, dict):
             raw_jobs.extend(data.get("jobs_results") or [])
 
-    # ---- Stage 2: Deduplicate and locally match against 320-employer registry
+    # ---- Stage 2: Deduplicate, enforce 3-tier trusted link gate, and match against 320-employer registry
     deduped = []
     seen_ids = set()
     matched_c = 0
     outside_a = 0
     ambiguous_cnt = 0
+    untrusted_blocked = 0
     matched_slugs = set()
 
     for it in raw_jobs:
@@ -266,11 +394,19 @@ def run_serpapi_google_jobs(
 
         title = (it.get("title") or "").strip()
         comp_name = (it.get("company_name") or "").strip() or "Unknown Employer"
-        apply_url, is_direct_employer = pick_best_apply_url(it)
-        if not title or not apply_url:
+        if not title:
             continue
 
         match_type, emp_row = match_company_to_registry(comp_name, registry_employers)
+        reg_url = (emp_row.get("careers_url") or "") if emp_row else ""
+        apply_url, source_tier, source_name = select_trusted_apply_url(
+            it, company_name=comp_name, registry_careers_url=reg_url,
+        )
+        if not apply_url or source_tier == "untrusted":
+            untrusted_blocked += 1
+            continue
+
+        is_direct_employer = source_tier in ("direct_ats", "company_career")
         if match_type == "registry" and emp_row:
             matched_c += 1
             slug = emp_row["company_slug"]
@@ -333,6 +469,8 @@ def run_serpapi_google_jobs(
             "status": "open",
             "detail_verified": True,
             "is_direct_employer_url": is_direct_employer,
+            "apply_source_tier": source_tier,
+            "apply_source_name": source_name,
             "source_channel": channel,
             "source_feed": "serpapi_google_jobs",
             "ambiguous_company_match": (match_type == "ambiguous"),
@@ -350,6 +488,7 @@ def run_serpapi_google_jobs(
         "funnel": {
             "raw_retrieved": len(raw_jobs),
             "unique_after_dedup": len(deduped),
+            "untrusted_blocked": untrusted_blocked,
             "matched_registry_channel_c": matched_c,
             "outside_registry_channel_a": outside_a,
             "ambiguous_manual_review": ambiguous_cnt,

@@ -78,7 +78,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     salary_text TEXT,
     experience_text TEXT,
     experience_typo_suspect INTEGER NOT NULL DEFAULT 0,
-    experience_typo_note TEXT
+    experience_typo_note TEXT,
+    apply_source_tier TEXT,
+    apply_source_name TEXT
 );
 
 CREATE TABLE IF NOT EXISTS company_profiles (
@@ -139,6 +141,7 @@ TABLE_COLUMNS = {
         "preliminary_score", "validated_score", "jd_completeness",
         "role_one_liner", "is_expired", "expired_at", "expired_reason", "missed_scans",
         "salary_text", "experience_text", "experience_typo_suspect", "experience_typo_note",
+        "apply_source_tier", "apply_source_name",
     ),
     "company_profiles": (
         "company_key", "company_name", "company_type", "industry", "established_year",
@@ -202,6 +205,10 @@ def _ensure_migrations(conn):
         conn.execute("ALTER TABLE jobs ADD COLUMN experience_typo_suspect INTEGER NOT NULL DEFAULT 0")
     if "experience_typo_note" not in job_cols:
         conn.execute("ALTER TABLE jobs ADD COLUMN experience_typo_note TEXT")
+    if "apply_source_tier" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN apply_source_tier TEXT")
+    if "apply_source_name" not in job_cols:
+        conn.execute("ALTER TABLE jobs ADD COLUMN apply_source_name TEXT")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS company_profiles (
                company_key TEXT PRIMARY KEY,
@@ -508,6 +515,8 @@ def load_state_dict(db_path):
             "experience_text": r["experience_text"] if "experience_text" in r.keys() else None,
             "experience_typo_suspect": int(r["experience_typo_suspect"]) if "experience_typo_suspect" in r.keys() and r["experience_typo_suspect"] is not None else 0,
             "experience_typo_note": r["experience_typo_note"] if "experience_typo_note" in r.keys() else None,
+            "apply_source_tier": r["apply_source_tier"] if "apply_source_tier" in r.keys() else None,
+            "apply_source_name": r["apply_source_name"] if "apply_source_name" in r.keys() else None,
         }
     return {"schema_version": "1.0", "jobs": jobs}
 
@@ -551,6 +560,8 @@ def save_state_dict(db_path, state, metadata_by_key=None):
             experience_text = e.get("experience_text") or meta.get("experience_text") or prev.get("experience_text")
             experience_typo_suspect = int(e["experience_typo_suspect"]) if "experience_typo_suspect" in e and e["experience_typo_suspect"] is not None else int(prev.get("experience_typo_suspect") or 0)
             experience_typo_note = e.get("experience_typo_note") or meta.get("experience_typo_note") or prev.get("experience_typo_note")
+            apply_source_tier = e.get("apply_source_tier") or meta.get("apply_source_tier") or prev.get("apply_source_tier")
+            apply_source_name = e.get("apply_source_name") or meta.get("apply_source_name") or prev.get("apply_source_name")
             conn.execute(
                 """INSERT OR REPLACE INTO jobs (
                        canonical_key, company_slug, requisition_id, title, location,
@@ -562,8 +573,9 @@ def save_state_dict(db_path, state, metadata_by_key=None):
                        applied_at, source_channel, score_tier,
                        preliminary_score, validated_score, jd_completeness,
                        role_one_liner, is_expired, expired_at, expired_reason, missed_scans,
-                       salary_text, experience_text, experience_typo_suspect, experience_typo_note
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                       salary_text, experience_text, experience_typo_suspect, experience_typo_note,
+                       apply_source_tier, apply_source_name
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     k,
                     company_slug,
@@ -605,6 +617,8 @@ def save_state_dict(db_path, state, metadata_by_key=None):
                     experience_text,
                     experience_typo_suspect,
                     experience_typo_note,
+                    apply_source_tier,
+                    apply_source_name,
                 ),
             )
 
@@ -1098,6 +1112,17 @@ def record_usage_log(db_path, entry):
                 int(entry.get("jobs_scored") or 0),
             ),
         )
+
+
+def has_serpapi_run_today(db_path, today_utc=None):
+    """Return True if SerpApi already executed (>=1 call) on `today_utc` (YYYY-MM-DD)."""
+    day = today_utc or datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    with _connect(db_path) as conn:
+        total = conn.execute(
+            "SELECT COALESCE(SUM(serpapi_calls_run), 0) FROM usage_logs WHERE run_date = ?",
+            (day,),
+        ).fetchone()[0]
+    return int(total or 0) > 0
 
 
 def get_company_profile(db_path, company_key):

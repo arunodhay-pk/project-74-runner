@@ -356,6 +356,10 @@
           <label for="fSearch" style="margin-top:0;">Keyword Search</label>
           <input id="fSearch" type="text" placeholder="Title, city, skill..." />
         </div>
+        <div style="display:flex; align-items:center; gap:6px; padding-bottom:6px;">
+          <input id="chkDirectOnly" type="checkbox" style="width:auto;" />
+          <label for="chkDirectOnly" style="margin:0; cursor:pointer;">✓ Direct Only</label>
+        </div>
       </div>
       <div id="activeGapBar" style="margin-top:8px; display:none; align-items:center; gap:8px;">
         <span class="muted">Filtered by skill gap:</span>
@@ -1197,6 +1201,12 @@
       return raw.toUpperCase();
     }
 
+    function getSourceTier(j) {
+      if (j && j.apply_source_tier) return j.apply_source_tier;
+      if (j && j.source_channel === "channel_b_direct") return "direct_ats";
+      return "trusted_board";
+    }
+
     function renderJobMetaBadges(j) {
       const prof = getCompanyProfileForJob(j);
       const ctype = (prof && prof.company_type) || "Unknown";
@@ -1204,7 +1214,14 @@
       const expTxt = j.experience_text || "";
       const salTxt = j.salary_text || "";
       const typo = Number(j.experience_typo_suspect) === 1;
+      const tier = getSourceTier(j);
+      const srcBadge = (tier === "direct_ats" || tier === "company_career")
+        ? `<span class="badge badge-applied">✓ Official Portal</span>`
+        : (tier === "trusted_board"
+          ? `<span class="badge badge-score">${escapeHtml(j.apply_source_name || "Trusted Board")}</span>`
+          : `<span class="badge badge-discarded">Untrusted</span>`);
       const parts = [
+        srcBadge,
         `<span class="badge badge-age">${escapeHtml(ctype)}</span>`,
         ind ? `<span class="badge badge-age">${escapeHtml(ind)}</span>` : "",
         expTxt ? `<span class="badge badge-age">Exp: ${escapeHtml(expTxt)}</span>` : "",
@@ -1559,15 +1576,21 @@
       const fWindow = $("fWindow").value;
       const fComp = $("fCompany").value;
       const fCompType = $("fCompType") ? $("fCompType").value : "all";
+      const directOnly = $("chkDirectOnly") ? $("chkDirectOnly").checked : false;
       const fSearch = ($("fSearch").value || "").trim().toLowerCase();
       const fSort = $("fSort").value;
 
       let filtered = all.filter((j) => {
         const st = j.status || "open";
         const isExp = Number(j.is_expired) === 1;
+        if (st === "excluded_untrusted_source") return false;
         if (fStatus === "open" && (st !== "open" || isExp)) return false;
         if (fStatus === "applied" && st !== "applied") return false;
         if (fStatus === "discarded" && st !== "discarded") return false;
+        if (directOnly) {
+          const tier = getSourceTier(j);
+          if (tier !== "direct_ats" && tier !== "company_career") return false;
+        }
         if (fComp !== "all" && j.company_slug !== fComp) return false;
         if (fCompType !== "all") {
           const prof = getCompanyProfileForJob(j);
@@ -1631,6 +1654,7 @@
           ${gaps.length ? `<div class="chips">${gaps.map((g) => `<span class="chip chip-gap">Gap: ${escapeHtml(g)}</span>`).join("")}</div>` : ""}
           <div class="actions-row" style="margin-top:auto; padding-top:6px;">
             <button class="btn-primary act-prep">Open in Prep</button>
+            ${(getSourceTier(j) === "trusted_board" && state.employers[j.company_slug] && state.employers[j.company_slug].careers_url) ? `<a class="btn" href="${escapeHtml(state.employers[j.company_slug].careers_url)}" target="_blank" rel="noopener noreferrer">Official Careers ↗</a>` : ""}
             <button class="act-intel">Company Intel</button>
             <button class="btn-amber act-hold" ${st === "on_hold" ? "disabled" : ""}>Hold / Later</button>
             <button class="btn-green act-apply" ${st === "applied" ? "disabled" : ""}>Mark Applied</button>
@@ -3330,6 +3354,7 @@
     $("btnSaveManualJob").onclick = saveManualJobToGitHub;
     $("btnThemeToggle").onclick = toggleTheme;
     if ($("fCompType")) $("fCompType").onchange = renderDashboard;
+    if ($("chkDirectOnly")) $("chkDirectOnly").onchange = renderDashboard;
     $("tabManualReview").onclick = () => switchView("manual");
     $("tabOnHold").onclick = () => switchView("on_hold");
     $("tabExpired").onclick = () => switchView("expired");

@@ -100,3 +100,11 @@ jobs:
             --enable-serpapi $SERP_FLAG \
             --replay-dlq-key "${{ github.event.inputs.replay_dlq_key }}" \
             --replay-dlq-batch "${{ github.event.inputs.replay_dlq_batch || '0' }}"
+      - name: Notify Telegram on workflow failure
+        if: failure()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python -c "import os, requests; t=os.environ.get('TELEGRAM_BOT_TOKEN',''); c=os.environ.get('TELEGRAM_CHAT_ID',''); u=os.environ.get('RUN_URL',''); (t and c) and requests.post(f'https://api.telegram.org/bot{t}/sendMessage', json={'chat_id': c, 'text': f'⚠️ Project 74 run failed — check GitHub Actions\n{u}'}, timeout=15)"
