@@ -164,13 +164,15 @@ def test_serpapi_2day_rotating_query_pool_and_3days_freshness(monkeypatch):
     assert p_even == "even" and len(q_even) == 7
     assert p_odd == "odd" and len(q_odd) == 7
     assert any("Oracle Business Analyst" in q for q in q_even)
-    assert any("Salesforce Business Analyst" in q for q in q_odd)
+    assert any("CRM Business Analyst" in q for q in q_odd)
+    assert all(" OR " not in q for q in (*q_even, *q_odd))
 
     sess = _FakeSerpSession([_Resp(200, {"jobs_results": []}) for _ in range(10)])
     res = serp.run_serpapi_google_jobs([], session=sess, max_requests_per_run=7, max_requests_per_day=8, now_utc=odd_dt)
     assert res["query_pool"] == "odd"
     assert res["accounting"]["total_http_requests"] == 7
-    assert all(p.get("chips") == "date_posted:3days" for _, p in sess.calls)
+    assert all("chips" not in p for _, p in sess.calls)
+    assert all(p.get("gl") == "in" and p.get("engine") == "google_jobs" for _, p in sess.calls)
 
 
 def test_sp_global_workday_parsing_and_manual_job_ui():

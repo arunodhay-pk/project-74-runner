@@ -33,18 +33,18 @@ EVEN_DAY_QUERIES = (
     "Business Analyst Chennai",
     "Business Analyst Kochi",
     "Business Analyst India Remote",
-    "Oracle Business Analyst OR ERP Business Analyst India",
-    "Process Improvement Analyst OR Operations Analyst South India",
+    "Oracle Business Analyst India",
+    "Process Improvement Business Analyst India",
 )
 
 ODD_DAY_QUERIES = (
-    "Salesforce Business Analyst OR CRM Business Analyst India",
-    "Functional Business Analyst OR IT Business Analyst Bengaluru",
-    "Functional Business Analyst OR IT Business Analyst Hyderabad",
-    "Product Analyst OR Systems Analyst South India",
-    "Business Analyst Bengaluru SQL OR Agile",
-    "Business Analyst Hyderabad SQL OR Agile",
-    "Business Analyst Chennai OR Kochi",
+    "CRM Business Analyst India",
+    "Functional Business Analyst Bengaluru",
+    "Functional Business Analyst Hyderabad",
+    "Product Analyst Bengaluru",
+    "Systems Business Analyst India",
+    "Operations Business Analyst Bengaluru",
+    "Business Analyst SQL Agile India",
 )
 
 DEFAULT_SERPAPI_QUERIES = EVEN_DAY_QUERIES
@@ -280,7 +280,7 @@ def run_serpapi_google_jobs(
     max_requests_per_day=None,
     requests_used_today=0,
     max_retries=1,
-    timeout=20,
+    timeout=40,
     now_utc=None,
     sleep=time.sleep,
 ):
@@ -343,7 +343,6 @@ def run_serpapi_google_jobs(
             "q": q,
             "gl": "in",
             "hl": "en",
-            "chips": "date_posted:3days",
             "api_key": api_key,
         }
         data = None
@@ -369,7 +368,8 @@ def run_serpapi_google_jobs(
                 errors.append(f"serpapi({q}): HTTP {r.status_code}")
                 break
             except (requests.RequestException, ValueError) as exc:
-                if attempt <= max_retries:
+                # Do not waste a second SerpApi credit retrying a slow 40s ReadTimeout
+                if not isinstance(exc, requests.Timeout) and attempt <= max_retries:
                     sleep(min(2 * attempt, 5))
                     continue
                 errors.append(f"serpapi({q}): {type(exc).__name__}")
